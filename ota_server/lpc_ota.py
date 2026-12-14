@@ -523,31 +523,81 @@ def _f(v):
     return float(v)
 
 
-HEALTH_RULES = [    # (field, needs a look if, class, text)
-    # Watchdog and fault restarts have rules of their own: hs only for any other code
-    ("hs", lambda v: bool(set(v.split(".")) - {"OK", "", "WDOG", "CRASH"}), "bad",
-     lambda v: ", ".join(c for c in v.split(".") if c not in ("WDOG", "CRASH"))),
-    ("sd", lambda v: v == "0", "bad", lambda v: "SD card fault"),
-    ("wdt", lambda v: _f(v) > 0, "bad", lambda v: f"{v} watchdog restart(s)"),
-    ("rst", lambda v: _f(v) > 0, "bad", lambda v: f"{v} fault restart(s)"),
-    ("bv", lambda v: _f(v) < 11.0, "bad", lambda v: f"Battery {v} V"),
-    ("bmin", lambda v: _f(v) < 11.0, "wait", lambda v: f"Battery fell to {v} V"),
-    ("bn", lambda v: _f(v) < 11.5, "wait", lambda v: f"Night battery average {v} V"),
-    ("sent", lambda v: _f(v) <= 92, "wait", lambda v: f"{96 - int(_f(v))} of 96 not sent"),
-    ("ne", lambda v: _f(v) > 0, "wait", lambda v: f"{v} error(s) logged"),
-    ("miss", lambda v: _f(v) >= 4, "wait", lambda v: f"{v} slots missed"),
-    ("q", lambda v: _f(v) >= 4, "wait", lambda v: f"{v} records waiting"),
-    ("sig", lambda v: _f(v) <= -105, "wait", lambda v: f"Weak signal {v} dBm"),
-    ("pon", lambda v: _f(v) > 0, "wait", lambda v: f"{v} power-on(s): battery changed or ran flat, or power cut"),
+# 14 Dec 2026 (user: most stations showed under Needs attention, and the real faults did not say what
+# was wrong): two levels. "bad" = Act now (a fault, or data not reaching the server): only these count in
+# the red badges. "wait" = Watch (worth a glance, the unit copes by itself). Things a working unit does
+# every day (an error now and then, a few records waiting at the check, one restart, a power-on during
+# a visit, no GPS fix) are on the station's Health card only. Each rule carries what to do.
+HS_CODES = {   # health code: (class, plain text, what to do); a code not listed here is "wait"
+    "RTC_FAIL": ("bad", "Clock (RTC) fault", "Records may carry wrong times. Replace the RTC coin cell, then set the date and time on the keypad."),
+    "BROWNOUT": ("bad", "Brown-out restart", "The supply dipped while the modem sent. Check the battery, its wiring and the charger or solar panel."),
+    "RAIN_SPIKE": ("bad", "Rain spike rejected", "An impossible jump in rain was thrown away. Check the gauge cable and connector for water or a loose wire."),
+    "RAIN_CALC": ("bad", "Rain total check failed", "The day's rain total did not add up. Compare the portal with the gauge; report it with the station number."),
+    "TH_STUCK": ("bad", "Temperature/humidity stuck", "The sensor gives the same value hour after hour. Check its cable; replace the sensor if it stays."),
+    "TH_UNREAL": ("bad", "Temperature/humidity out of range", "The sensor reads impossible values. Check its cable and connector; replace the sensor if it stays."),
+    "WS_FAULT": ("bad", "Wind speed sensor fault", "Check the anemometer turns freely and its cable."),
+    "WD_FAIL": ("bad", "Wind direction sensor fault", "Check the wind vane cable and connector."),
+    "RADAR_NOECHO": ("bad", "Radar gets no echo", "No water-level reading for an hour or more. Check the radar points at the water, nothing blocks it, and its cable."),
+    "RAIN_RESET": ("wait", "Rain counter restarted", "Seen after a power cut or firmware change; the day's total is kept. Look only if it repeats."),
+    "NO_GPS": ("wait", "No location yet", "The unit has not got a location fix. Use SEND GPS on the keypad once it has signal."),
+    "STOPPED": ("wait", "Live sending stopped", "Sending was stopped on purpose (VARSHA STOP). Send VARSHA START when it should report again."),
+}
+IGNORED_HS = {"OK", "", "WDOG", "CRASH"}   # restarts have rules of their own
+
+
+def _hs_issues(v):
+    out = []
+    for c in v.split("."):
+        if c in IGNORED_HS:
+            continue
+        cls, text, tip = HS_CODES.get(c, ("wait", c, "Reported by the unit; see its Health card."))
+        out.append((cls, text, tip))
+    return out
+
+
+HEALTH_RULES = [    # (field, test, class, text, what to do)
+    ("sd", lambda v: v == "0", "bad", lambda v: "SD card fault",
+     "Records are not copied to the card. Re-seat or replace the SD card."),
+    ("wdt", lambda v: _f(v) >= 3, "bad", lambda v: f"{v} watchdog restarts",
+     "The firmware hung and restarted several times in a day. Update to the latest firmware; if it goes on, bring the unit in."),
+    ("wdt", lambda v: 1 <= _f(v) < 3, "wait", lambda v: f"{v} watchdog restart(s)",
+     "The unit restarted by itself and carried on. Look if it is seen again tomorrow."),
+    ("rst", lambda v: _f(v) >= 3, "bad", lambda v: f"{v} fault restarts",
+     "The firmware crashed several times in a day. Update to the latest firmware; if it goes on, bring the unit in."),
+    ("rst", lambda v: 1 <= _f(v) < 3, "wait", lambda v: f"{v} fault restart(s)",
+     "The unit restarted by itself and carried on. Look if it is seen again tomorrow."),
+    ("bv", lambda v: _f(v) < 11.0, "bad", lambda v: f"Battery {v} V",
+     "The battery is nearly flat. Check the solar panel (clean, facing the sun, cable) and the charger; replace the battery if it does not hold."),
+    ("bmin", lambda v: _f(v) < 11.0, "wait", lambda v: f"Battery fell to {v} V",
+     "The battery ran low in the night. Check the solar panel and charger before it goes flat."),
+    ("bn", lambda v: _f(v) < 11.5, "wait", lambda v: f"Night battery average {v} V",
+     "The battery is not charging fully. Check the solar panel and charger."),
+    ("sent", lambda v: _f(v) <= 48, "bad", lambda v: f"{96 - int(_f(v))} of 96 not sent",
+     "Half the day's records or more did not reach the server. Check signal, SIM balance and validity, antenna and battery."),
+    ("sent", lambda v: 48 < _f(v) <= 92, "wait", lambda v: f"{96 - int(_f(v))} of 96 not sent",
+     "Some records were late or missed; the backlog resends them. Look if it goes on."),
+    ("miss", lambda v: _f(v) >= 4, "wait", lambda v: f"{v} slots missed",
+     "Some records were missed; the backlog resends them. Look if it goes on."),
+    ("q", lambda v: _f(v) >= 96, "bad", lambda v: f"{v} records waiting",
+     "A day or more of records has not reached the server. Check signal, SIM balance and validity, and battery."),
+    ("q", lambda v: 24 <= _f(v) < 96, "wait", lambda v: f"{v} records waiting",
+     "Records are queued and being resent. Look if the number grows."),
+    ("sig", lambda v: _f(v) <= -105, "wait", lambda v: f"Weak signal {v} dBm",
+     "Check the antenna and its cable; move or raise the antenna if it stays weak."),
+    ("pon", lambda v: _f(v) >= 2, "wait", lambda v: f"{v} power-ons",
+     "The unit lost power more than once (battery ran flat, loose wire, or work on site)."),
 ]
 
-# ESP32 AIO9 stations (firmware 6.57 on) run on a single Li-ion cell (4.2 V full), not the LPC units'
-# 12 V battery: their own battery limits. The modem stays off below 3.4 V (no GPRS), and no firmware
-# download starts below 3.7 V.
+# ESP32 AIO9 stations (firmware 6.57 on) run the modem on a single Li-ion cell (4.2 V full), not the LPC
+# units' 12 V battery: their own battery limits. The modem stays off below 3.4 V (no data, no check).
+# A night average of 3.5-3.7 V is normal for Li-ion and no longer flagged (14 Dec 2026).
 ESP_BATTERY_RULES = [
-    ("bv", lambda v: _f(v) < 3.5, "bad", lambda v: f"Battery {v} V"),
-    ("bmin", lambda v: _f(v) < 3.5, "wait", lambda v: f"Battery fell to {v} V"),
-    ("bn", lambda v: _f(v) < 3.7, "wait", lambda v: f"Night battery average {v} V"),
+    ("bv", lambda v: _f(v) < 3.4, "bad", lambda v: f"Battery {v} V: modem off",
+     "Below 3.4 V the unit only logs: nothing is sent until the battery charges. Check the solar panel (clean, facing the sun, cable) and charger; replace the battery if it does not hold."),
+    ("bmin", lambda v: _f(v) < 3.4, "wait", lambda v: f"Battery fell to {v} V",
+     "The modem was off for part of the day. Check the solar panel and charger before it goes flat."),
+    ("bn", lambda v: _f(v) < 3.5, "wait", lambda v: f"Night battery average {v} V",
+     "The battery is not charging fully. Check the solar panel and charger."),
 ]
 ESP_HEALTH_RULES = [r for r in HEALTH_RULES if r[0] not in ("bv", "bmin", "bn")] + ESP_BATTERY_RULES
 
@@ -1015,7 +1065,7 @@ def nav_counts():
     counts = type_counts(stations)
     flagged = {p: 0 for p in TYPES}
     for st in stations:
-        if st["profile"] in flagged and attention(st, health_of(st)):
+        if st["profile"] in flagged and needs_action(attention(st, health_of(st))):
             flagged[st["profile"]] += 1
     files = {p: 0 for p in TYPES}
     files[CTRL_PROFILE] = 0
@@ -1031,7 +1081,7 @@ def _plural(n, word):
 
 
 def _flag(n):
-    return (f"<span class='flag' title='{_plural(n, 'station')} need{'s' if n == 1 else ''} a look'>{n}</span>"
+    return (f"<span class='flag' title='{_plural(n, 'station')} need{'s' if n == 1 else ''} action'>{n}</span>"
             if n else "")
 
 
@@ -1047,7 +1097,7 @@ def group_nav(tab, ptype, nc):
         on = ptype in group
         first = max(group, key=lambda p: (counts[p], p in used, -p))
         out.append(f"<a href='/?tab={sect}&type={ptype if on else first}' class='gtab {cls}{' on' if on else ''}'"
-                   f" title='{esc(name)}: {_plural(n, 'station')}" + (f", {bad} need a look" if bad else "") + "'>"
+                   f" title='{esc(name)}: {_plural(n, 'station')}" + (f", {bad} need action" if bad else "") + "'>"
                    f"<i class='sw'></i>{esc(name)}<span class='ct'>{n}</span>{_flag(bad)}</a>")
     return "".join(out)
 
@@ -1062,7 +1112,7 @@ def type_bar(tab, ptype, nc):
     def opt(text, p):
         return (f"<a href='/?tab={tab}&type={p}' class='topt{' on' if p == ptype else ''}'"
                 f" title='{esc(TYPES[p])}: {_plural(counts[p], 'station')}"
-                + (f", {flagged[p]} need a look" if flagged[p] else "") + f"'>{esc(text)}"
+                + (f", {flagged[p]} need action" if flagged[p] else "") + f"'>{esc(text)}"
                 f"<span class='ct'>{counts[p]}</span>{_flag(flagged[p])}</a>")
 
     bases = {}      # station type -> [(display variant or "", type number)], in GROUPS order
@@ -1341,7 +1391,7 @@ def live_row(s, build, ctrl):
 
 
 def tile_counts(rows):
-    return {"total": len(rows), "look": sum(r["dot"] != "ok" for r in rows),
+    return {"total": len(rows), "look": sum(r["dot"] == "bad" for r in rows),
             "busy": sum(r["busy"] for r in rows), "ok": sum(r["cls"] == "ok" for r in rows)}
 
 
@@ -1421,25 +1471,29 @@ def health_of(s):
         return {}
 
 
-def attention(s, h):
-    """What needs a look at this station: [(class, text)], worst first. Uses HEALTH_RULES for the report."""
+def attention_full(s, h):
+    """What needs a look at this station: [(class, text, what to do)], Act now ("bad") first."""
     out = []
     now = int(time.time())
     if not s["last_seen"]:
-        out.append(("wait", "Never checked in"))
+        out.append(("wait", "Never checked in",
+                    "Added on the page but not heard from yet. Check it is powered, has signal, and its SIM reaches this server."))
     elif now - s["last_seen"] > STALE_AFTER_S:
-        out.append(("bad", f"No check-in for {(now - s['last_seen']) // 3600} h"))
+        out.append(("bad", f"No check-in for {(now - s['last_seen']) // 3600} h",
+                    "See the note on the station's page for the likely reason; check power, battery, antenna and SIM on site."))
     res = s["result"] or ""
     if res.startswith("FAILED"):
-        out.append(("bad", "Update failed"))
+        out.append(("bad", "Update failed", "The unit is back on its old firmware. See the station's events for why; send a new build."))
     if (s["ctrl_result"] or "").startswith("FAILED"):
-        out.append(("bad", "CTRL update failed"))
+        out.append(("bad", "CTRL update failed", "See the station's events for why."))
     elif res.startswith("target is for another"):
-        out.append(("bad", "Wrong firmware type set"))
+        out.append(("bad", "Wrong firmware type set", "The firmware chosen is for another station type: choose the right one."))
     if s["unit_status"] in ("4", "5"):
-        out.append(("bad", UNIT_STATUS[s["unit_status"]].capitalize()))
+        out.append(("bad", UNIT_STATUS[s["unit_status"]].capitalize(), "See the station's events."))
     if h and s["health_at"] and now - s["health_at"] <= STALE_AFTER_S + 3600:
-        for key, test, cls, text in (ESP_HEALTH_RULES if s["profile"] in ESP_TYPES else HEALTH_RULES):
+        if h.get("hs"):
+            out.extend(_hs_issues(h["hs"]))
+        for key, test, cls, text, tip in (ESP_HEALTH_RULES if s["profile"] in ESP_TYPES else HEALTH_RULES):
             v = h.get(key)
             if v is None or v == "":
                 continue
@@ -1448,9 +1502,19 @@ def attention(s, h):
             except ValueError:
                 hit = False
             if hit:
-                out.append((cls, text(v)))
+                out.append((cls, text(v), tip))
     out.sort(key=lambda a: a[0] != "bad")
     return out
+
+
+def attention(s, h):
+    """[(class, text)], Act now first (the station lists and the live rows)."""
+    return [(c, t) for c, t, _ in attention_full(s, h)]
+
+
+def needs_action(a):
+    """True if any item is Act now: only these count in the red badges and the "need a look" totals."""
+    return any(c == "bad" for c, *_ in a)
 
 
 def silent_text(s, h):
@@ -1903,7 +1967,7 @@ def stations_tab(ptype, search):
     tiles = tile_counts([live_row(s, st_builds[s["key"]], st_ctrl[s["key"]]) for s in stations if s["profile"] == ptype])
     h.append("<div class='tiles'>"
              f"<div class='tile'><span>Stations</span><b id='tile-total'>{tiles['total']}</b></div>"
-             f"<div class='tile look'><span>Need a look</span><b id='tile-look'>{tiles['look']}</b></div>"
+             f"<div class='tile look'><span>Act now</span><b id='tile-look'>{tiles['look']}</b></div>"
              f"<div class='tile busy'><span>Updating now</span><b id='tile-busy'>{tiles['busy']}</b></div>"
              f"<div class='tile ok'><span>Updated / up to date</span><b id='tile-ok'>{tiles['ok']}</b></div></div>")
 
@@ -2000,26 +2064,51 @@ def stations_tab(ptype, search):
     for s in stations:
         if s["profile"] != ptype:
             continue
-        a = attention(s, health_of(s))
+        a = attention_full(s, health_of(s))
         if a:
             flagged.append((s, a))
-    h.append("<div class='card'><h2>Needs attention</h2>")
-    if flagged:
-        h.append("<div class='scroll'><table><tr><th>Station</th><th>What</th></tr>")
-        for s, a in flagged:
-            pills = " ".join(f"<span class='pill {c}'>{esc(t)}</span>" for c, t in a)
-            line = summary_line(health_of(s))
-            stale = any(t.startswith("No check-in for") for _, t in a)
-            rm = (f"<form method='post' action='/station/delete' class='rowact' onsubmit=\"return confirm('Remove station {esc(sid(s))} from the office page? Its health history goes too; the History tab keeps its events. If the unit checks in again it comes back as a new station.')\">"
-                     f"<input type='hidden' name='key' value='{esc(s['key'])}'><input type='hidden' name='back' value='/?tab=stations&type={s['profile']}'>"
-                  "<button class='del small'>Remove</button></form>") if stale else ""
-            h.append(f"<tr><td class='nw'><a href='/s?k={esc(s['key'])}'><b>{esc(sid(s))}</b></a></td>"
-                     f"<td><div class='upd' style='flex-wrap:wrap'>{pills}{rm}</div>{'<div class=mute style=margin-top:4px>' + line + '</div>' if line else ''}</td></tr>")
-        h.append("</table></div>")
+    # 14 Dec 2026 (user): Act now (faults, data not arriving: with what to do) apart from Watch
+    act = [(st, a) for st, a in flagged if needs_action(a)]
+    watch = [(st, a) for st, a in flagged if not needs_action(a)]
+
+    def _rm(st, a):
+        if not any(t.startswith("No check-in for") for _, t, _ in a):
+            return ""
+        return (f"<form method='post' action='/station/delete' class='rowact' onsubmit=\"return confirm('Remove station {esc(sid(st))} from the office page? Its health history goes too; the History tab keeps its events. If the unit checks in again it comes back as a new station.')\">"
+                f"<input type='hidden' name='key' value='{esc(st['key'])}'><input type='hidden' name='back' value='/?tab=stations&type={st['profile']}'>"
+                "<button class='del small'>Remove</button></form>")
+
+    def _table(items, with_tips):
+        out = ["<div class='scroll'><table><tr><th>Station</th><th>What</th></tr>"]
+        for st, a in items:
+            pills = " ".join(f"<span class='pill {c}' title='{esc(tip)}'>{esc(t)}</span>" for c, t, tip in a)
+            line = summary_line(health_of(st))
+            tips = ""
+            if with_tips:
+                todo = [(t, tip) for c, t, tip in a if c == "bad"]
+                silent = silent_text(st, health_of(st))
+                tips = "".join(f"<div class='hint' style='margin-top:4px'><b>{esc(t)}:</b> {esc(tip)}</div>" for t, tip in todo)
+                if silent:
+                    tips += f"<div class='hint' style='margin-top:4px'>{esc(silent)}</div>"
+            out.append(f"<tr><td class='nw'><a href='/s?k={esc(st['key'])}'><b>{esc(sid(st))}</b></a></td>"
+                       f"<td><div class='upd' style='flex-wrap:wrap'>{pills}{_rm(st, a)}</div>{tips}"
+                       f"{'<div class=mute style=margin-top:4px>' + line + '</div>' if line else ''}</td></tr>")
+        out.append("</table></div>")
+        return "".join(out)
+
+    h.append(f"<div class='card'><h2>Act now <span class='mute' style='font-size:14px;font-weight:500'>{len(act)}</span></h2>")
+    if act:
+        h.append(_table(act, True))
     else:
-        h.append(f"<p class='hint' style='margin:0'><span class='okt'>Nothing.</span> Every station of this type "
-                 "checked in within 26 hours and reports no problem.</p>")
+        h.append("<p class='hint' style='margin:0'><span class='okt'>Nothing.</span> Every station of this type "
+                 "checked in within 26 hours and reports no fault.</p>")
     h.append("</div>")
+    if watch:
+        h.append(f"<div class='card'><details><summary><h2 style='display:inline'>Watch "
+                 f"<span class='mute' style='font-size:14px;font-weight:500'>{len(watch)}</span></h2> "
+                 "<span class='mute'>worth a glance; the units cope by themselves (hover a pill for what it means)</span></summary>")
+        h.append(_table(watch, False))
+        h.append("</details></div>")
 
     # Live: the rows, bars and tiles are redrawn in place (every 3 s while a station is updating), so
     # nothing ticked or typed on the page is lost (it used to reload the whole page every 30 s)
@@ -2040,18 +2129,25 @@ def station_page(key, message=""):
                              (s["shown_id"], EVENTS_PER_STATION)).fetchall()
     hl = health_of(s)
     cls, label, detail, pct = station_state(s, build)
-    a = attention(s, hl)
+    af = attention_full(s, hl)
+    a = [(c, t) for c, t, _ in af]
     back = f"/?tab=stations&type={s['profile']}"
     h = [f"<div data-k='{esc(s['key'])}'><a class='back' href='{back}'>← {esc(TYPES.get(s['profile'], '?'))} stations</a>"]
 
     # Summary
-    pills = " ".join(f"<span class='pill {c}'>{esc(t)}</span>" for c, t in a) or "<span class='pill ok'>No problem reported</span>"
+    pills = (" ".join(f"<span class='pill {c}' title='{esc(tip)}'>{esc(t)}</span>" for c, t, tip in af)
+             or "<span class='pill ok'>No problem reported</span>")
+    # 14 Dec 2026 (user): say what each problem means and what to do
+    todo = "".join(f"<li><b>{esc(t)}</b> <span class='mute'>({'act now' if c == 'bad' else 'watch'})</span>: {esc(tip)}</li>"
+                   for c, t, tip in af)
+    todo = f"<ul class='hint' style='margin:12px 0 0;padding-left:18px'>{todo}</ul>" if todo else ""
     fw = (f"<b class='js-ver'>{esc(s['version']) or '—'}</b>" if s["profile"] in ESP_TYPES else fw_text(s, hl))
     h.append(f"<div class='card'><div class='hero'><h1>"
              f"{esc(sid(s))} <span class='fam {group_of(s['profile'])[1]}'>{group_of(s['profile'])[0]}</span> "
              f"<span class='mute' style='font-size:15px;font-weight:500'>{esc(TYPES.get(s['profile'], '?').split(' · ', 1)[-1])}</span></h1>"
              f"<div>{pills}</div></div>"
              + (f"<p class='msg bad' style='margin:14px 0 0'>{esc(silent_text(s, hl))}</p>" if silent_text(s, hl) else "")
+             + todo
              + f"<div class='kv' style='margin-top:16px'>"
              f"<div><span>Firmware</span><span>{fw} <span class='crc js-crc'>{esc(s['running_crc'])}</span></span></div>"
              f"<div><span>Last check</span><span class='js-seen'>{esc(when(s['last_seen']))}</span></div>"
@@ -2266,14 +2362,14 @@ def home_tab():
         r = per[s["profile"]]
         cls = station_state(s, st_builds[s["key"]])[0]
         r["n"] += 1
-        r["look"] += bool(attention(s, health_of(s)))
+        r["look"] += needs_action(attention(s, health_of(s)))
         r["busy"] += cls == "busy"
         r["ok"] += cls == "ok"
         r["seen"] = max(r["seen"], s["last_seen"] or 0)
     tot = {k: sum(r[k] for r in per.values()) for k in ("n", "look", "busy", "ok")}
     h = ["<div class='tiles'>"
          f"<div class='tile'><span>Stations</span><b>{tot['n']}</b></div>"
-         f"<div class='tile look'><span>Need a look</span><b>{tot['look']}</b></div>"
+         f"<div class='tile look'><span>Act now</span><b>{tot['look']}</b></div>"
          f"<div class='tile busy'><span>Updating now</span><b>{tot['busy']}</b></div>"
          f"<div class='tile ok'><span>Up to date</span><b>{tot['ok']}</b></div></div>"]
     for name, cls, group in GROUPS:
@@ -2283,7 +2379,7 @@ def home_tab():
         if not used:
             h.append("<p class='hint' style='margin:0'>No station of this group has checked in yet.</p></div>")
             continue
-        h.append("<div class='scroll'><table class='list'><tr><th>Type</th><th>Stations</th><th>Need a look</th>"
+        h.append("<div class='scroll'><table class='list'><tr><th>Type</th><th>Stations</th><th>Act now</th>"
                  "<th>Updating now</th><th>Whole-type update</th><th>Latest check</th></tr>")
         for p in used:
             r = per[p]

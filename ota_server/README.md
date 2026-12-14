@@ -29,7 +29,7 @@ The health app (port 80, 8000) and the BIH dashboard (port 5001) are separate an
 - **Live**: the Stations tab and each station's page redraw themselves (every 3 s while a station is updating,
   every 20 s otherwise): progress bar, KB done, speed and time left, and the update steps Sent, Downloading,
   Installing (ESP32: On trial), Updated. No reload is needed. A download that stops for the slot shows "paused".
-- **Stations**: the type's totals at the top (stations, need a look, updating now, updated), then "Needs attention" for the type, then one row per station: firmware, battery, signal, records
+- **Stations**: the type's totals at the top (stations, act now, updating now, updated), then "Act now" and "Watch" for the type (below), then one row per station: firmware, battery, signal, records
   sent the last day (and how many by backlog), last check, update state. Click a station for its page:
   latest health report, firmware update control, health history, events.
 - **Stopping an update**: the Stop button on a station's row (while it is waiting or downloading), "Stop updates
@@ -62,6 +62,21 @@ types **ESP32 · DWLR · SPATIKA** (28) and **ESP32 · DWLR · KSNDMC** (30). Up
 on Firmware files; send it as for AIO9. They check at about 13:00 and 01:00 (every slot with `OTA.NOW` on
 their SD card). From DWLR-D15-S.22 they send the daily health report like the AIO9 stations;
 `sens` carries the radar state (RADAR-OK, or RADAR-NOECHO:<slots>,ERR:<error bursts>).
+
+## Act now and Watch (14 Dec 2026)
+
+Each station's problems are sorted into two levels (`HS_CODES`, `HEALTH_RULES`, `ESP_BATTERY_RULES` in `lpc_ota.py`):
+
+- **Act now** (red): a fault, or data not reaching the server: no check-in for 26 h, update failed, SD card
+  fault, clock/rain/sensor faults, 3 or more watchdog or fault restarts in a day, half the day's records or
+  more not sent, a day or more of records waiting, battery below the modem's limit (ESP32 3.4 V, LPC 11 V).
+  Only these count in the red badges and the Act now tile. Each one says what to do, on the Stations tab and
+  on the station's page.
+- **Watch** (amber, folded): worth a glance, the unit copes by itself: 1-2 restarts, a few records not sent
+  or waiting (24 to 95), weak signal, low night battery, more than one power-on, no GPS fix yet, sending
+  stopped by SMS. Hover a pill for what it means.
+- Not listed (Health card only): an error logged now and then, fewer than 24 records waiting at the check,
+  one power-on, an ESP32 night battery of 3.5-3.7 V (normal for Li-ion).
 
 ## Health report
 
