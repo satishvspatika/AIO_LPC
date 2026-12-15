@@ -599,7 +599,13 @@ ESP_BATTERY_RULES = [
     ("bn", lambda v: _f(v) < 3.5, "wait", lambda v: f"Night battery average {v} V",
      "The battery is not charging fully. Check the solar panel and charger."),
 ]
-ESP_HEALTH_RULES = [r for r in HEALTH_RULES if r[0] not in ("bv", "bmin", "bn")] + ESP_BATTERY_RULES
+# 15 Dec 2026 (user): on an ESP32 unit the SD card only keeps a copy of the records and the files for a keypad
+# install; records are kept and sent from its own flash and OTA writes its flash directly. A card that is
+# missing or failed is Watch there, not Act now (LPC units report sd=1 always; their card stops the check).
+ESP_SD_RULE = ("sd", lambda v: v == "0", "wait", lambda v: "SD card fault",
+               "Records and updates do not need it on this unit; only the copy on the card stops. Re-seat or replace the card at the next visit.")
+ESP_HEALTH_RULES = ([r for r in HEALTH_RULES if r[0] not in ("bv", "bmin", "bn", "sd")] + [ESP_SD_RULE]
+                    + ESP_BATTERY_RULES)
 
 
 def store_health(con, key, q, now):

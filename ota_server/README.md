@@ -77,6 +77,8 @@ Each station's problems are sorted into two levels (`HS_CODES`, `HEALTH_RULES`, 
   stopped by SMS. Hover a pill for what it means.
 - Not listed (Health card only): an error logged now and then, fewer than 24 records waiting at the check,
   one power-on, an ESP32 night battery of 3.5-3.7 V (normal for Li-ion).
+- ESP32 units: SD card fault is Watch (15 Dec 2026). Their records and updates use their own flash; the card
+  only keeps a copy. LPC units always report sd=1 (a dead card stops their check, so it shows as no check-in).
 
 The tiles (Stations, Act now, Updating now, Up to date) are links (15 Dec 2026): on a type's Stations tab
 each one shows only its stations in the list (`&show=act|busy|ok`; click it again for all); on the main page
