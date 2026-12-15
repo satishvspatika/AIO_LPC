@@ -73,7 +73,7 @@ TYPE_KEYS = {str(p) for p in TYPES}
 def sid(row):
     """The station ID as people know it. ESP32 stations check in as E<id> (to keep them apart from LPC
     stations of the same number); the E is not shown."""
-    shown = row["shown_id"] or ""
+    shown = (row["shown_id"] or "").split("~")[0]       # "~B": see station_key()
     if "profile" in row.keys() and row["profile"] in ESP_TYPES and shown[:1] == "E":
         return shown[1:]
     return shown
@@ -520,8 +520,42 @@ def build_version(con, build_id):
     return f"{b['version']} (file #{build_id})" if b else f"file #{build_id}"
 
 
-def station_key(stn_id):
-    return stn_id.lstrip("0") or "0"
+# Station numbers are given out per network, so two stations can have the same one: 00001958 of Bihar and
+# 001958 of KSNDMC. KSNDMC TRG and TWS are one network.
+NETWORKS = {1: "B", 12: "B", 13: "B", 28: "D", 30: "D", **{p: "S" for p in range(20, 28)}}
+
+
+def network(profile):
+    return NETWORKS.get(profile, "K")
+
+
+def station_key(con, stn_id, profile):
+    """The key of a station's row. 15 Dec 2026: two stations with the same number (leading zeros dropped) on
+    different networks shared one row and overwrote each other. The first one keeps the plain number (rows from
+    before stay as they are); the other gets its network's letter after it ("1958~B", also in its shown_id, so
+    that its events are its own). An id holds only letters and digits, so "~" can't be part of one."""
+    plain = stn_id.lstrip("0") or "0"
+    own = f"{plain}~{network(profile)}"
+    if con.execute("SELECT 1 FROM stations WHERE key=?", (own,)).fetchone():
+        return own
+    row = con.execute("SELECT profile FROM stations WHERE key=?", (plain,)).fetchone()
+    return plain if row is None or row["profile"] not in TYPES or network(row["profile"]) == network(profile) else own
+
+
+def own_id(key, stn_id):
+    """The id to store and log events under: with the key's network letter, if it has one."""
+    return stn_id + key[key.index("~"):] if "~" in key else stn_id
+
+
+def piece_key(con, stn_id, build):
+    """The key of the station asking for a piece of a build. A piece request doesn't say the unit's type: a
+    main file tells it, and a CTRL file (every type) goes to the row it was offered to."""
+    if build["profile"] != CTRL_PROFILE:
+        return station_key(con, stn_id, build["profile"])
+    plain = stn_id.lstrip("0") or "0"
+    row = con.execute("SELECT key FROM stations WHERE (key=? OR key LIKE ?) AND ctrl_offered=? ORDER BY last_seen DESC",
+                      (plain, plain + "~%", build["image_crc"])).fetchone()
+    return row["key"] if row else plain
 
 
 def target_build(con, st):
@@ -722,9 +756,10 @@ def unit_check(q, ip):
         wait = ""
     why = q.get("e", "")[:1].upper()     # 22 Nov 2026: with s=3, why the unit gave that image up
     to_flash = q.get("m") == "f" and profile in LPC_TYPES    # LPC 7.03: no SD card, the image goes to flash
-    key = station_key(stn)
     now = int(time.time())
     with _db_lock, db() as con:
+        key = station_key(con, stn, profile)
+        stn = own_id(key, stn)
         st = con.execute("SELECT * FROM stations WHERE key=?", (key,)).fetchone()
         prev_wait = (st["wait"] or "") if st is not None else ""
         keypad = q.get("k") == "1"
@@ -735,6 +770,9 @@ def unit_check(q, ip):
                         " last_seen, last_ip, wait) VALUES (?,?,?,?,?,?,?,?,?,?)",
                         (key, stn, profile, version, crc, status, tried, now, ip, wait))
             add_event(con, stn, f"First check-in: {TYPES.get(profile, '?')}, running {version}", profile)
+            if "~" in key:      # it shared the other station's row until now: if updates were stopped there, so here
+                con.execute("UPDATE stations SET target='hold' WHERE key=? AND EXISTS"
+                            " (SELECT 1 FROM stations WHERE key=? AND target='hold')", (key, key.split("~")[0]))
             st = con.execute("SELECT * FROM stations WHERE key=?", (key,)).fetchone()
         else:
             if st["running_crc"] != crc:
@@ -888,9 +926,10 @@ def unit_piece(q):
     got = off + len(piece) if img is None else (off + len(piece)) * build["size"] // len(img)
     with _db_lock, db() as con:
         col = "ctrl_result" if build["profile"] == CTRL_PROFILE else "result"
-        st = con.execute("SELECT shown_id, progress FROM stations WHERE key=?", (station_key(stn),)).fetchone()
+        key = piece_key(con, stn, build)
+        st = con.execute("SELECT shown_id, progress FROM stations WHERE key=?", (key,)).fetchone()
         con.execute(f"UPDATE stations SET progress=?, {col}=? WHERE key=?",
-                    (got, f"downloading: {100 * got // build['size']}%", station_key(stn)))
+                    (got, f"downloading: {100 * got // build['size']}%", key))
         if st is not None:
             what = ("CTRL " if build["profile"] == CTRL_PROFILE else "") + build["version"]
             if off == 0 and (st["progress"] or 0) <= len(piece):     # not a first piece fetched again
@@ -898,7 +937,7 @@ def unit_piece(q):
             if got >= build["size"] > (st["progress"] or 0):
                 add_event(con, st["shown_id"], f"Downloaded all of {what} ({build['size'] // 1024} KB): installs when the slot ends")
     if build["profile"] != CTRL_PROFILE:
-        note_piece(station_key(stn), got)
+        note_piece(key, got)
     return 200, b"@%08X\n" % (zlib.crc32(piece) & 0xFFFFFFFF) + piece
 
 
@@ -2465,7 +2504,7 @@ def history_tab(ptype):
     for e in events:
         t = e["text"]
         cls = event_class(t)
-        h.append(f"<tr><td class='nw'>{esc(when(e['at']))}</td><td class='nw'>{esc(e['station'][1:] if e['profile'] in ESP_TYPES and (e['station'] or '')[:1] == 'E' else e['station']) or '<span class=mute>office</span>'}</td>"
+        h.append(f"<tr><td class='nw'>{esc(when(e['at']))}</td><td class='nw'>{esc(sid({'shown_id': e['station'], 'profile': e['profile']})) or '<span class=mute>office</span>'}</td>"
                  f"<td class='{cls}'>{esc(t)}</td></tr>")
     if not events:
         h.append("<tr><td colspan='3' class='mute'>Nothing yet.</td></tr>")
@@ -2873,9 +2912,10 @@ class Handler(BaseHTTPRequestHandler):
             stn = f.get("id", "")
             if re.fullmatch(r"[0-9A-Za-z]{1,12}", stn) and f.get("profile", "") in TYPE_KEYS:
                 with _db_lock, db() as con:
+                    key = station_key(con, stn, int(f["profile"]))
                     con.execute("INSERT OR IGNORE INTO stations (key, shown_id, profile, version, running_crc, unit_status,"
                                 " tried_crc, last_seen, last_ip) VALUES (?,?,?,'','','0','',0,'')",
-                                (station_key(stn), stn, int(f["profile"])))
+                                (key, own_id(key, stn), int(f["profile"])))
                 message = f"Station {stn} added."
         elif url.path == "/type":
             if f.get("profile", "") in TYPE_KEYS and (f.get("build", "") == "" or f.get("build", "").isdigit()):
@@ -2927,7 +2967,7 @@ class Handler(BaseHTTPRequestHandler):
                 message = "Password changed. Use the new one from now on."
         from urllib.parse import quote
         back = f.get("back", "") if isinstance(f.get("back", ""), str) else ""
-        if not re.fullmatch(r"/(\?tab=(stations|firmware|history)&type=[0-9]{1,2}|s\?k=[0-9A-Za-z]{1,12})", back):
+        if not re.fullmatch(r"/(\?tab=(stations|firmware|history)&type=[0-9]{1,2}|s\?k=[0-9A-Za-z]{1,12}(~[A-Z])?)", back):
             back = f"/?tab={tab}"
         self.redirect(back + ("&m=" + quote(message) if message else ""))
 

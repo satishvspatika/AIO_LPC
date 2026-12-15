@@ -52,6 +52,10 @@ The health app (port 80, 8000) and the BIH dashboard (port 5001) are separate an
   LPC types only).
 - A station checks twice a day (00:30 to 02:15 and 12:30 to 14:15, by station number; v6.9.60 and earlier: 01:00 and 13:00), or after every delivered slot with `OTA.NOW`
   on its card. It appears on the page by itself at its first check (firmware v6.9.55 build 23 and later).
+- **Same number on two networks** (15 Dec 2026): a Bihar station and a KSNDMC station with the same number (leading
+  zeros don't count) each have their own row, history and update; before, they shared one. The second one starts as
+  a new station (stopped, if updates were stopped on the shared row). A unit moved to another network's firmware
+  also gets a new row: remove the old one.
 
 A station that went back to its old firmware is not offered the same build again: upload a new one.
 
