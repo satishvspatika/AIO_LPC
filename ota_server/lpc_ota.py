@@ -977,6 +977,10 @@ nav.sect a:hover{color:var(--ink)}nav.sect a.on{color:var(--acc);border-bottom-c
 .tile b{display:block;font-size:26px;line-height:1.2;font-weight:700;letter-spacing:-.02em;margin-top:2px}
 .tile.look::before{background:var(--bad)}.tile.busy::before{background:var(--busy)}.tile.ok::before{background:var(--ok)}
 .tile.look b{color:var(--bad)}.tile.busy b{color:var(--busy)}.tile.ok b{color:var(--ok)}
+a.tile{color:inherit;text-decoration:none;cursor:pointer;transition:border-color .12s,box-shadow .12s}
+a.tile:hover{border-color:var(--acc)}a.tile.on{border-color:var(--acc);box-shadow:0 0 0 2px var(--acc-soft)}
+a.tile small{display:block;color:var(--mute);font-size:11px;margin-top:2px}
+.why{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 12px}
 .live-tag{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--mute);font-weight:600}
 .live-tag i{width:7px;height:7px;border-radius:50%;background:var(--mute)}
 .live-tag.on{color:var(--busy)}.live-tag.on i{background:var(--busy);animation:pulse 1.4s ease-in-out infinite}
@@ -1517,6 +1521,50 @@ def needs_action(a):
     return any(c == "bad" for c, *_ in a)
 
 
+# 15 Dec 2026 (user: the tiles were not clickable; most stations were under Act now with no idea why).
+# A tile opens the list of its stations; the Act now card says how many stations each reason holds.
+SHOW = {"act": "Act now", "busy": "Updating now", "ok": "Updated / up to date"}
+
+
+def shows(show, s, build):
+    """True if station s belongs to the tile 'show' (one of SHOW)."""
+    if show == "act":
+        return needs_action(attention(s, health_of(s)))
+    return station_state(s, build)[0] == show
+
+
+def reason_of(text):
+    """An Act now item's reason, without the station's own numbers, for the count by reason."""
+    for part, name in (("No check-in for", "No check-in for over 26 h"), ("of 96 not sent", "Half the day or more not sent"),
+                       ("records waiting", "A day or more of records waiting"), ("watchdog restart", "3 or more watchdog restarts"),
+                       ("fault restart", "3 or more fault restarts"), ("Battery", "Battery flat")):
+        if part in text:
+            return name
+    return text
+
+
+def reason_counts(items):
+    """[(reason, stations)], most first, over [(station, attention_full)] (Act now items only)."""
+    n = {}
+    for _, a in items:
+        for r in {reason_of(t) for c, t, _ in a if c == "bad"}:
+            n[r] = n.get(r, 0) + 1
+    return sorted(n.items(), key=lambda kv: (-kv[1], kv[0]))
+
+
+def tiles_html(counts, href, show, ids=False):
+    """The four tiles as links: href(show) is where each one leads; the tile shown now leads back to all."""
+    def one(key, cls, label, n):
+        on = key == show
+        link = href("" if on or key == "" else key)
+        idattr = f" id='tile-{ {'': 'total', 'act': 'look'}.get(key, key)}'" if ids else ""
+        hint = "show all" if on else ("all stations" if key == "" else "show these")
+        return (f"<a class='tile {cls}{' on' if on else ''}' href='{esc(link)}'><span>{label}</span>"
+                f"<b{idattr}>{n}</b><small>{hint}</small></a>")
+    return ("<div class='tiles'>" + one("", "", "Stations", counts["total"]) + one("act", "look", "Act now", counts["look"])
+            + one("busy", "busy", "Updating now", counts["busy"]) + one("ok", "ok", SHOW["ok"], counts["ok"]) + "</div>")
+
+
 def silent_text(s, h):
     """For a station not heard from for over STALE_AFTER_S: what its last check and report said, so the
     likely reason is on the page rather than unknown (user, 22 Nov 2026). '' while it checks in."""
@@ -1943,7 +1991,7 @@ def pick_type(ptype):
     return max(TYPES, key=lambda p: (counts[p], -p))
 
 
-def stations_tab(ptype, search):
+def stations_tab(ptype, search, show=""):
     with db() as con:
         builds = con.execute("SELECT * FROM builds ORDER BY id DESC").fetchall()
         targets = {r["profile"]: r["build_id"] for r in con.execute("SELECT * FROM type_targets")}
@@ -1965,21 +2013,22 @@ def stations_tab(ptype, search):
 
     # At a glance, kept up to date by the page's script
     tiles = tile_counts([live_row(s, st_builds[s["key"]], st_ctrl[s["key"]]) for s in stations if s["profile"] == ptype])
-    h.append("<div class='tiles'>"
-             f"<div class='tile'><span>Stations</span><b id='tile-total'>{tiles['total']}</b></div>"
-             f"<div class='tile look'><span>Act now</span><b id='tile-look'>{tiles['look']}</b></div>"
-             f"<div class='tile busy'><span>Updating now</span><b id='tile-busy'>{tiles['busy']}</b></div>"
-             f"<div class='tile ok'><span>Updated / up to date</span><b id='tile-ok'>{tiles['ok']}</b></div></div>")
+    show = show if show in SHOW else ""
+    h.append(tiles_html(tiles, lambda k: f"/?tab=stations&type={ptype}" + (f"&show={k}#list" if k else ""), show, ids=True))
 
     # The type's stations
     esp = ptype in ESP_TYPES
     rows = [s for s in stations if s["profile"] == ptype]
     if search:
         rows = [s for s in rows if search.lstrip("0") in s["shown_id"].lstrip("0")]
-    h.append(f"<div class='card'><div class='head'>"
-             f"<div class='row' style='gap:12px'><h2>Stations</h2><span id='live' class='live-tag'><i></i> Live</span></div>"
+    if show:
+        rows = [s for s in rows if shows(show, s, st_builds[s["key"]])]
+    h.append(f"<div class='card' id='list'><div class='head'>"
+             f"<div class='row' style='gap:12px'><h2>{'Stations: ' + SHOW[show] if show else 'Stations'}</h2><span id='live' class='live-tag'><i></i> Live</span></div>"
              f"<form method='get' action='/' class='row'><input type='hidden' name='tab' value='stations'>"
-             f"<input type='hidden' name='type' value='{ptype}'><input name='q' value='{esc(search)}' "
+             f"<input type='hidden' name='type' value='{ptype}'>"
+             + (f"<input type='hidden' name='show' value='{show}'>" if show else "")
+             + f"<input name='q' value='{esc(search)}' "
              f"placeholder='Find a station ID' size='16'><button class='plain'>Find</button></form></div>"
              "<div class='scroll'><table class='list'><tr><th>Station</th><th>Firmware</th>"
              + "<th>Sent (last day)</th><th>Battery day / night</th><th>Carrier</th>"
@@ -2016,8 +2065,11 @@ def stations_tab(ptype, search):
                  + (f"<div style='margin-top:4px'><span class='pill {st_ctrl[s['key']][0]}'>{esc(st_ctrl[s['key']][1])}</span></div>"
                     if st_ctrl[s["key"]] else "") + "</td></tr>")
     if not rows:
-        h.append(f"<tr><td colspan='7' class='mute'>{'No station matches.' if search else 'No station of this type has checked in yet.'}</td></tr>")
+        h.append(f"<tr><td colspan='7' class='mute'>{'No station matches.' if search or show else 'No station of this type has checked in yet.'}</td></tr>")
     h.append("</table></div>")
+    if show:
+        h.append(f"<p class='hint' style='margin:10px 0 0'>Only {SHOW[show]} stations are shown. "
+                 f"<a href='/?tab=stations&type={ptype}'>Show all {_plural(tiles['total'], 'station')}</a></p>")
     if not any(health_of(s) for s in rows) and rows:
         h.append("<p class='hint' style='margin:10px 0 0'>Battery, signal and slot counts come in the daily health "
                  "report: " + ("DWLR firmware DWLR-D15-S.22 on." if ptype in DWLR_TYPES else "ESP32 firmware 6.57 on." if esp else
@@ -2096,8 +2148,10 @@ def stations_tab(ptype, search):
         out.append("</table></div>")
         return "".join(out)
 
-    h.append(f"<div class='card'><h2>Act now <span class='mute' style='font-size:14px;font-weight:500'>{len(act)}</span></h2>")
+    h.append(f"<div class='card' id='act'><h2>Act now <span class='mute' style='font-size:14px;font-weight:500'>{len(act)}</span></h2>")
     if act:
+        h.append("<div class='why'>" + "".join(f"<span class='pill bad'>{esc(r)}: {n}</span>" for r, n in reason_counts(act))
+                 + "</div>")
         h.append(_table(act, True))
     else:
         h.append("<p class='hint' style='margin:0'><span class='okt'>Nothing.</span> Every station of this type "
@@ -2347,7 +2401,7 @@ def password_tab():
             "<div><button>Change password</button></div></form></div>")
 
 
-def home_tab():
+def home_tab(show=""):
     """26 Nov 2026 (user): the main page after login. It used to open the type with the most stations (DWLR):
     now one overview of every group and type, each row leading to that type's stations."""
     with db() as con:
@@ -2367,11 +2421,11 @@ def home_tab():
         r["ok"] += cls == "ok"
         r["seen"] = max(r["seen"], s["last_seen"] or 0)
     tot = {k: sum(r[k] for r in per.values()) for k in ("n", "look", "busy", "ok")}
-    h = ["<div class='tiles'>"
-         f"<div class='tile'><span>Stations</span><b>{tot['n']}</b></div>"
-         f"<div class='tile look'><span>Act now</span><b>{tot['look']}</b></div>"
-         f"<div class='tile busy'><span>Updating now</span><b>{tot['busy']}</b></div>"
-         f"<div class='tile ok'><span>Up to date</span><b>{tot['ok']}</b></div></div>"]
+    show = show if show in SHOW else ""
+    h = [tiles_html({"total": tot["n"], "look": tot["look"], "busy": tot["busy"], "ok": tot["ok"]},
+                    lambda k: "/?tab=home" + (f"&show={k}#list" if k else ""), show)]
+    if show:
+        h.append(home_list(show, [s for s in stations if s["profile"] in per], st_builds))
     for name, cls, group in GROUPS:
         used = [p for p in group if per[p]["n"] or p in targets]
         h.append(f"<div class='card'><div class='head'><h2><span class='fam {cls}'>{esc(name)}</span></h2>"
@@ -2384,8 +2438,10 @@ def home_tab():
         for p in used:
             r = per[p]
             wb = builds.get(targets.get(p))
-            look = (f"<span class='pill bad'>{r['look']}</span>" if r["look"] else "<span class='mute'>—</span>")
-            busy = (f"<span class='pill busy'>{r['busy']}</span>" if r["busy"] else "<span class='mute'>—</span>")
+            look = (f"<a href='/?tab=stations&type={p}&show=act#list'><span class='pill bad'>{r['look']}</span></a>"
+                    if r["look"] else "<span class='mute'>—</span>")
+            busy = (f"<a href='/?tab=stations&type={p}&show=busy#list'><span class='pill busy'>{r['busy']}</span></a>"
+                    if r["busy"] else "<span class='mute'>—</span>")
             h.append(f"<tr><td class='nw'><a href='/?tab=stations&type={p}'><b>{esc(type_label(p))}</b></a></td>"
                      f"<td>{r['n']}</td><td>{look}</td><td>{busy}</td>"
                      f"<td class='nw'>{esc(wb['version']) if wb else '<span class=mute>none</span>'}</td>"
@@ -2394,12 +2450,42 @@ def home_tab():
     return "".join(h)
 
 
+def home_list(show, stations, st_builds):
+    """The main page's list behind a tile: the stations of every type that the tile counts."""
+    rows = [s for s in stations if shows(show, s, st_builds[s["key"]])]
+    rows.sort(key=lambda s: (s["profile"], s["key"]))
+    h = [f"<div class='card' id='list'><div class='head'><h2>{SHOW[show]} <span class='mute' style='font-size:14px;"
+         f"font-weight:500'>{len(rows)}</span></h2><a href='/?tab=home'>Show all types</a></div>"]
+    if show == "act" and rows:
+        items = [(s, attention_full(s, health_of(s))) for s in rows]
+        h.append("<div class='why'>" + "".join(f"<span class='pill bad'>{esc(r)}: {n}</span>" for r, n in reason_counts(items))
+                 + "</div>")
+    if not rows:
+        h.append("<p class='hint' style='margin:0'>None.</p></div>")
+        return "".join(h)
+    h.append("<div class='scroll'><table class='list'><tr><th>Station</th><th>Type</th><th>"
+             + ("What" if show == "act" else "Update") + "</th><th>Last check</th></tr>")
+    for s in rows:
+        if show == "act":
+            what = " ".join(f"<span class='pill {c}' title='{esc(tip)}'>{esc(t)}</span>"
+                            for c, t, tip in attention_full(s, health_of(s)) if c == "bad")
+        else:
+            _, label, detail, _ = station_state(s, st_builds[s["key"]])
+            what = f"<span class='pill {show}' title='{esc(detail)}'>{esc(label)}</span>"
+        h.append(f"<tr><td class='nw'><a href='/s?k={esc(s['key'])}'><b>{esc(sid(s))}</b></a></td>"
+                 f"<td class='nw'><a href='/?tab=stations&type={s['profile']}'>{esc(TYPES.get(s['profile'], '?'))}</a></td>"
+                 f"<td><div class='upd' style='flex-wrap:wrap'>{what}</div></td>"
+                 f"<td class='seen'>{esc(when(s['last_seen']))}</td></tr>")
+    h.append("</table></div></div>")
+    return "".join(h)
+
+
 def office_page(tab, message="", q=None):
     q = q or {}
     if tab == "password":
         return page("Password", password_tab(), tab, message)
     if tab == "home":
-        return page("AIO Stations", home_tab(), tab, message)
+        return page("AIO Stations", home_tab(q.get("show", "")), tab, message)
     try:
         ptype = int(q.get("type", ""))
     except ValueError:
@@ -2410,7 +2496,7 @@ def office_page(tab, message="", q=None):
         return page(f"{name} firmware", firmware_tab(ptype), tab, message, ptype=ptype)
     if tab == "history":
         return page(f"{name} history", history_tab(ptype), tab, message, ptype=ptype)
-    body, script = stations_tab(ptype, q.get("q", "").strip()[:12])
+    body, script = stations_tab(ptype, q.get("q", "").strip()[:12], q.get("show", ""))
     return page(f"{name} stations", body, "stations", message, script, ptype=ptype)
 
 

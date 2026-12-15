@@ -78,6 +78,12 @@ Each station's problems are sorted into two levels (`HS_CODES`, `HEALTH_RULES`, 
 - Not listed (Health card only): an error logged now and then, fewer than 24 records waiting at the check,
   one power-on, an ESP32 night battery of 3.5-3.7 V (normal for Li-ion).
 
+The tiles (Stations, Act now, Updating now, Up to date) are links (15 Dec 2026): on a type's Stations tab
+each one shows only its stations in the list (`&show=act|busy|ok`; click it again for all); on the main page
+it lists them across every type, and a type's Act now / Updating counts lead to its filtered list. The Act
+now card starts with how many stations each reason holds (`reason_counts`), so the rule that fills it shows
+at once.
+
 ## Health report
 
 ESP32 AIO9 stations send the same daily report from firmware 6.57 (with their 13:00 check, else the 01:00
