@@ -13,6 +13,8 @@
 #include "fw_ctrl.h"
 #include "boot/fw_journal.h"
 #include "fw_app.h"
+#include "flash_log.h"
+#include "boot/fw_layout.h"
 #include "hal_power.h"
 #include "FreeRTOS.h"
 #include "task.h"
@@ -76,11 +78,14 @@ void hal_power_heartbeat(void) {}
 static jmp_buf s_reset;
 static int s_resets = 0;
 void NVIC_SystemReset(void) { s_resets++; longjmp(s_reset, 1); }
-static int s_revert_reqs = 0;
+static int s_revert_reqs = 0, s_pendings = 0;
+static bool s_journal_fails = false;
 bool fw_journal_append(fw_j_type_t type, fw_op_t op, uint8_t arg)
 {
     (void)op; (void)arg;
+    if (s_journal_fails) return false;
     if (type == FW_J_REVERT_REQ) s_revert_reqs++;
+    if (type == FW_J_PENDING) s_pendings++;
     return true;
 }
 
@@ -120,6 +125,7 @@ void storage_log_debug(const char *tag, const char *msg)
 }
 bool storage_state_load(const char *name, char *out, size_t size)
 {
+    if (!s_sd_ok) return false;     /* LPC 7.03: as the firmware's, with no card */
     int i = file_find(name);
     if (i < 0 || s_files[i].size == 0) return false;
     uint32_t n = s_files[i].size < size - 1 ? s_files[i].size : (uint32_t)size - 1;
@@ -128,6 +134,7 @@ bool storage_state_load(const char *name, char *out, size_t size)
 }
 bool storage_state_save(const char *name, const char *text)
 {
+    if (!s_sd_ok) return false;
     int i = file_make(name);    /* Overwrites in place, as the firmware's does */
     memcpy(s_files[i].data, text, strlen(text));
     if (s_files[i].size < strlen(text)) s_files[i].size = (uint32_t)strlen(text);
@@ -135,18 +142,21 @@ bool storage_state_save(const char *name, const char *text)
 }
 void storage_state_delete(const char *name)
 {
+    if (!s_sd_ok) return;
     int i = file_find(name);
     if (i >= 0) { CHECK(i != s_open); free(s_files[i].data); s_files[i].used = false; }
 }
 long storage_file_size(const char *name)
 {
     CHECK(s_open < 0);      /* Shares the firmware file object */
+    if (!s_sd_ok) return -1;
     int i = file_find(name);
     return i < 0 ? -1 : (long)s_files[i].size;
 }
 bool storage_ota_open(const char *name, uint32_t expect)
 {
     CHECK(s_open < 0);
+    CHECK(s_sd_ok);     /* LPC 7.03: never with no card */
     int i = file_find(name);
     if (expect == 0) { i = file_make(name); s_files[i].size = 0; }
     if (i < 0 || s_files[i].size != expect) return false;
@@ -163,8 +173,68 @@ bool storage_ota_write(const void *data, uint32_t len)
 }
 void storage_ota_close(void) { CHECK(s_open >= 0); s_open = -1; }
 
+/* ---- LPC 7.03: flash (sector 7 guard, sector 8 state, slot B) ---- */
+static uint8_t s_flash[0x80000];
+static int s_programs = 0, s_erases8 = 0, s_slot_b_erases = 0, s_prog_fail_in = 0;
+static uint32_t sec_base(uint32_t sec) { return sec < 16 ? sec * 0x1000UL : 0x10000UL + (sec - 16) * 0x8000UL; }
+static uint32_t sec_size(uint32_t sec) { return sec < 16 ? 0x1000UL : 0x8000UL; }
+const uint8_t *fw_hal_ptr(uint32_t addr) { CHECK(addr < sizeof(s_flash)); return &s_flash[addr]; }
+bool fw_hal_erase(uint32_t sec)
+{
+    CHECK(sec == 8 || (sec >= FW_SLOT_B_SECTOR && sec < FW_SLOT_B_SECTOR + FW_SLOT_SECTORS));    /* Nothing else, ever */
+    memset(&s_flash[sec_base(sec)], 0xFF, sec_size(sec));
+    if (sec == 8) s_erases8++;
+    if (sec == FW_SLOT_B_SECTOR) s_slot_b_erases++;
+    return true;
+}
+bool fw_hal_program(uint32_t addr, const void *src, uint32_t len)
+{
+    CHECK(len == 256 && addr % 256 == 0);
+    CHECK((addr >= 0x8000 && addr < 0x9000) || (addr >= FW_SLOT_B_BASE && addr < FW_SLOT_B_BASE + FW_SLOT_SIZE));
+    s_programs++;
+    if (s_prog_fail_in > 0 && --s_prog_fail_in == 0) return false;
+    const uint8_t *p = src;
+    for (uint32_t i = 0; i < len; i++) {
+        CHECK(s_flash[addr + i] == 0xFF);       /* Never written over without an erase */
+        s_flash[addr + i] &= p[i];
+    }
+    return true;
+}
+static uint32_t s_img_profile = UNIT_CFG;
+static uint8_t s_fw_bin[131072];
+static uint32_t s_bin_size;
+bool fw_update_slot_b_info(fw_file_info_t *info)
+{
+    if (s_bin_size == 0 || memcmp(&s_flash[FW_SLOT_B_BASE], s_fw_bin, s_bin_size)) return false;
+    memset(info, 0, sizeof(*info));
+    info->crc32 = 0x44440000UL + s_bin_size; info->length = s_bin_size; info->profile = s_img_profile;
+    snprintf(info->version, sizeof(info->version), "7.99");
+    return true;
+}
+static uint32_t s_flash_pending = 0;
+uint32_t flash_log_pending_count(void) { return s_flash_pending; }
+/* The state in flash, read as the firmware does: the newest good record's phase, or '?' */
+static char fphase(void)
+{
+    char best = '?'; uint32_t best_seq = 0; bool any = false;
+    for (int i = 0; i < 16; i++) {
+        const uint8_t *r = &s_flash[0x8000 + i * 256];
+        uint32_t magic, seq, crc; memcpy(&magic, r, 4); memcpy(&seq, r + 4, 4); memcpy(&crc, r + 24, 4);
+        uint32_t c = 0xFFFFFFFFUL;
+        for (int k = 0; k < 24; k++) { c ^= r[k]; for (int b = 0; b < 8; b++) c = (c >> 1) ^ (0xEDB88320UL & (0UL - (c & 1UL))); }
+        if (magic == 0x3153544FUL && ~c == crc && (!any || (int32_t)(seq - best_seq) > 0)) { any = true; best_seq = seq; best = (char)r[20]; }
+    }
+    return best;
+}
+static uint32_t first_blank_page(void)
+{
+    uint32_t off = 0;
+    for (; off < FW_SLOT_SIZE; off += 256) { int blank = 1; for (int i = 0; i < 256; i++) if (s_flash[FW_SLOT_B_BASE + off + i] != 0xFF) blank = 0; if (blank) break; }
+    return off;
+}
+
 /* ---- the update code ---- */
-static uint8_t s_fw[400000];
+static uint8_t s_fw[400000];   /* What the server offers: the card's .hex, or (LPC 7.03, m=f) the binary */
 static uint32_t s_fw_size, s_fw_file_crc, s_fw_image_crc;
 static int s_checked = 0, s_staged = 0;
 static fw_result_t s_check_result = FW_OK;
@@ -289,6 +359,8 @@ static void fresh(void)
     s_server = SRV_NONE; s_server_dead = false; s_get_calls = s_check_calls = s_piece_calls = s_closes = 0;
     s_fault_every = 0; s_fault_kind = 0; s_all_pieces_bad = false; s_gone = false; s_piece_ms = 500;
     s_health_built = s_health_sent = 0; s_health_pending = 99;
+    memset(s_flash, 0xFF, sizeof(s_flash)); s_programs = s_erases8 = s_slot_b_erases = s_prog_fail_in = 0;
+    s_img_profile = UNIT_CFG; s_flash_pending = 0; s_pendings = 0; s_journal_fails = false;
     s_checked = s_staged = s_resets = 0; s_check_result = FW_OK; s_lowest_offset = 0xFFFFFFFFUL; s_last_check[0] = 0;
     s_ctrl_crc = 0x33333333UL; s_ctrl_answers = true; s_ctrl_trial = false; s_ctrl_send_result = FW_OK;
     s_ctrl_sent = s_ctrl_restarts = s_ctrl_checked = 0; s_rain_live = 0.0f; s_app_knows_ctrl = true;
@@ -298,6 +370,17 @@ static void new_firmware(uint32_t size, unsigned seed)
     srand(seed);
     for (uint32_t i = 0; i < size; i++) s_fw[i] = (uint8_t)"0123456789ABCDEF:\r\n"[rand() % 19];
     s_fw_size = size; s_fw_file_crc = crc32z(s_fw, size); s_fw_image_crc = 0x22220000UL + seed;
+    s_bin_size = 0;
+}
+/* LPC 7.03: the binary image, as the server sends it to a unit with no card (m=f) */
+static void new_binary(uint32_t size, unsigned seed)
+{
+    srand(seed);
+    for (uint32_t i = 0; i < size; i++) s_fw[i] = (uint8_t)rand();
+    for (uint32_t i = 0; i < size; i += 777) s_fw[i] = 0xFF;    /* Some 0xFF bytes, as a real image has */
+    memset(s_fw + 5000, 0xFF, 1024);                             /* ... and a whole erased-looking piece */
+    s_fw_size = size; s_fw_file_crc = crc32z(s_fw, size); s_fw_image_crc = 0x44440000UL + size;
+    memcpy(s_fw_bin, s_fw, size); s_bin_size = size;
 }
 static bool card_has_whole_file(void)
 {
@@ -324,7 +407,7 @@ int main(void)
     fresh(); s_battery = 0.2f; CHECK(!step(DAILY)); CHECK(s_check_calls == 1);     /* Broken sense line: allowed */
     fresh(); s_backlog = 2; CHECK(!step(DAILY)); CHECK(s_check_calls == 1 && s_piece_calls == 0);   /* v6.9.60: report goes */
     fresh(); s_trial = true; CHECK(!step(DAILY)); CHECK(s_get_calls == 0);
-    fresh(); s_sd_ok = false; CHECK(!step(DAILY)); CHECK(s_get_calls == 0);
+    fresh(); s_sd_ok = false; CHECK(!step(DAILY)); CHECK(s_check_calls == 1 && strstr(s_last_check, "&m=f"));  /* LPC 7.03 */
     fresh(); s_server_dead = true; CHECK(!step(DAILY)); CHECK(s_check_calls == 0 && s_get_calls == 1 && phase() == '?');
     fresh(); file_set(OTA_SERVER_FILENAME, "10.1.2.3 8080\r\n", 15); CHECK(!step(DAILY)); CHECK(s_check_calls == 1);
 
@@ -631,8 +714,102 @@ int main(void)
     CHECK(step(DAILY + 1)); CHECK(s_lowest_offset == 0 && card_has_whole_file() && phase() == 'i' && s_staged == 0);
     new_firmware(340936, 1);
 
-    /* No SD card on the daily slot: said */
-    fresh(); s_sd_ok = false; CHECK(!step(DAILY)); CHECK(strstr(s_log, "SD card is not working"));
+    /* LPC 7.03: no SD card */
+    new_binary(111000, 7);
+    /* Checks in all the same, with m=f and the health report; with a card, no m=f */
+    fresh(); s_sd_ok = false; CHECK(!step(DAILY));
+    CHECK(s_check_calls == 1 && strstr(s_last_check, "&m=f") && s_health_built == 1 && strstr(s_log, "no SD card: checking in"));
+    fresh(); CHECK(!step(DAILY)); CHECK(s_check_calls == 1 && !strstr(s_last_check, "&m=f"));
+    /* Records waiting in the flash queue hold a download back (and are counted for the report) */
+    fresh(); s_sd_ok = false; s_flash_pending = 3; s_server = SRV_OFFER;
+    CHECK(!step(DAILY)); CHECK(s_piece_calls == 0 && strstr(s_last_check, "&w=q3") && s_health_pending == 3);
+    /* A whole download into slot B, checked there and handed to the bootloader; the state is in flash */
+    fresh(); s_sd_ok = false; s_server = SRV_OFFER;
+    CHECK(step(DAILY));
+    CHECK(s_pendings == 1 && !memcmp(&s_flash[FW_SLOT_B_BASE], s_fw, s_fw_size) && fphase() == 'I' && s_slot_b_erases == 1);
+    CHECK(s_piece_calls == (int)((s_fw_size + 1023) / 1024) && strstr(s_log, "checked in flash"));
+    /* After the restart: running it, said to the server, state cleared */
+    s_running = s_fw_image_crc; s_tick += 900000; set_clock(16, 10); s_server = SRV_NONE;
+    CHECK(!step(DAILY + 1)); CHECK(fphase() == '-' && strstr(s_log, "new firmware is running") && s_check_calls == 2);
+    /* An install that delivers nothing for 2 h goes back, with no card */
+    fresh(); s_sd_ok = false; s_server = SRV_OFFER; CHECK(step(DAILY)); s_running = s_fw_image_crc; s_server = SRV_NONE;
+    {
+        const int before = s_revert_reqs;
+        for (int i = 0; i < 8; i++) ota_slot_begin();
+        CHECK(s_revert_reqs == before && fphase() == 'I');
+        if (!setjmp(s_reset)) ota_slot_begin();
+        CHECK(s_revert_reqs == before + 1 && fphase() == 'F');
+    }
+    /* A slow link: goes on at the next slot from the piece holding the first page not written */
+    fresh(); s_sd_ok = false; s_server = SRV_OFFER; s_piece_ms = 9000;
+    CHECK(!step(DAILY)); CHECK(fphase() == 'L' && s_pendings == 0);
+    had = first_blank_page();
+    CHECK(had > 0 && had < s_fw_size);
+    s_tick += 400000; set_clock(16, 10); s_lowest_offset = 0xFFFFFFFFUL; s_piece_ms = 300;
+    CHECK(step(DAILY + 1)); CHECK(s_lowest_offset == had - had % 1024 && s_pendings == 1 && s_slot_b_erases == 1);
+    /* A page torn by a power cut where it stopped: seen when that piece comes again, started again once */
+    fresh(); s_sd_ok = false; s_server = SRV_OFFER; s_piece_ms = 9000;
+    CHECK(!step(DAILY)); had = first_blank_page(); s_flash[FW_SLOT_B_BASE + had + 10] = 0x00;
+    s_tick += 400000; set_clock(16, 10); s_piece_ms = 300;
+    CHECK(step(DAILY + 1)); CHECK(s_pendings == 1 && strstr(s_log, "flash holds other data") && s_slot_b_erases == 2);
+    /* A damaged page behind where it got to: found by the install check, fetched again, then installed */
+    fresh(); s_sd_ok = false; s_server = SRV_OFFER; s_piece_ms = 9000;
+    CHECK(!step(DAILY)); s_flash[FW_SLOT_B_BASE + 300] ^= 0x01;
+    s_tick += 400000; set_clock(16, 10); s_piece_ms = 300;
+    CHECK(!step(DAILY + 1)); CHECK(s_pendings == 0 && strstr(s_log, "damaged: fetched again") && fphase() == 'L');
+    s_tick += 900000; set_clock(1, 10);
+    CHECK(step(DAILY)); CHECK(s_pendings == 1);
+    /* ... and damaged every time: given up as damaged (e=D) */
+    fresh(); s_sd_ok = false; s_server = SRV_OFFER; s_img_profile = UNIT_CFG; s_bin_size = 0;   /* never whole */
+    for (int i = 0; i < 3; i++) { s_tick += 900000; set_clock(1, 10); CHECK(!step(DAILY)); }
+    CHECK(fphase() == 'F' && strstr(s_log, "damaged again")); s_bin_size = s_fw_size;
+    s_tick += 900000; set_clock(1, 10); CHECK(!step(DAILY)); CHECK(strstr(s_last_check, "&e=D"));
+    /* A flash write that fails: started again once in the slot, then left for the next check */
+    fresh(); s_sd_ok = false; s_server = SRV_OFFER; s_prog_fail_in = 20;
+    CHECK(step(DAILY)); CHECK(s_pendings == 1 && strstr(s_log, "flash write failed: download starts again"));
+    /* Another image offered part-way: slot B erased, started from 0 */
+    fresh(); s_sd_ok = false; s_server = SRV_OFFER; s_piece_ms = 9000; CHECK(!step(DAILY));
+    new_binary(100000, 8); s_tick += 400000; set_clock(16, 10); s_piece_ms = 300; s_lowest_offset = 0xFFFFFFFFUL;
+    CHECK(step(DAILY + 1)); CHECK(s_lowest_offset == 0 && s_slot_b_erases == 2 && s_pendings == 1);
+    new_binary(111000, 7);
+    /* An image for another station type: not taken again (e=T) */
+    fresh(); s_sd_ok = false; s_server = SRV_OFFER; s_img_profile = UNIT_CFG + 1;
+    CHECK(!step(DAILY)); CHECK(fphase() == 'F' && s_pendings == 0);
+    s_img_profile = UNIT_CFG; s_tick += 900000; set_clock(1, 10); pieces = s_piece_calls;
+    CHECK(!step(DAILY)); CHECK(s_piece_calls == pieces && strstr(s_last_check, "&s=3&") && strstr(s_last_check, "&e=T"));
+    /* Journal write fails: not installed, not taken again (e=X) */
+    fresh(); s_sd_ok = false; s_server = SRV_OFFER; s_journal_fails = true;
+    CHECK(!step(DAILY)); CHECK(fphase() == 'F' && s_resets == 0);
+    /* An office server from before LPC 7.03 offers the .hex: not taken, flash untouched */
+    new_firmware(340936, 1); fresh(); s_sd_ok = false; s_server = SRV_OFFER;
+    CHECK(!step(DAILY)); CHECK(s_piece_calls == 0 && strstr(s_log, "update the office server") && s_slot_b_erases == 0);
+    new_binary(111000, 7);
+    /* A CTRL file needs the card */
+    fresh(); s_sd_ok = false; s_server = SRV_CTRL;
+    CHECK(!step(DAILY)); CHECK(s_piece_calls == 0 && strstr(s_log, "CTRL file needs the SD card"));
+    /* Sector 7 not blank (something else is there): checks in without m=f, takes nothing, sector 8 untouched */
+    fresh(); s_sd_ok = false; s_flash[0x7100] = 0x12; s_server = SRV_OFFER;
+    CHECK(!step(DAILY));
+    CHECK(s_check_calls == 1 && !strstr(s_last_check, "&m=f") && s_piece_calls == 0 && s_erases8 == 0 && s_programs == 0);
+    /* With a card: the state is mirrored to flash; the card dies mid-download: started again into flash */
+    fresh(); new_firmware(340936, 1); s_server = SRV_OFFER; s_piece_ms = 9000;
+    CHECK(!step(DAILY)); CHECK(phase() == 'D' && fphase() == 'D');
+    new_binary(111000, 7); s_sd_ok = false; s_tick += 400000; set_clock(16, 10); s_piece_ms = 300; s_lowest_offset = 0xFFFFFFFFUL;
+    CHECK(step(DAILY + 1)); CHECK(s_lowest_offset == 0 && s_pendings == 1 && fphase() == 'I');
+    /* ... and an install from the card leaves phase I in both */
+    fresh(); new_firmware(340936, 1); s_server = SRV_OFFER;
+    CHECK(step(DAILY)); CHECK(phase() == 'I' && fphase() == 'I' && s_staged == 1);
+    new_binary(111000, 7);
+    /* The flash state ring: many updates wrap it (sector erased, newest kept), always read back right */
+    fresh(); s_sd_ok = false;
+    for (unsigned k = 0; k < 8; k++) {
+        new_binary(60000 + k * 1000, 20 + k); s_server = SRV_OFFER;
+        s_tick += 900000; set_clock(1, 10); CHECK(step(DAILY)); CHECK(fphase() == 'I');
+        s_running = s_fw_image_crc; s_server = SRV_NONE;
+        s_tick += 900000; set_clock(16, 10); CHECK(!step(DAILY + 1)); CHECK(fphase() == '-');
+    }
+    CHECK(s_erases8 >= 1 && s_pendings == 8);
+    new_binary(111000, 7);
 
     printf("%s: ota_test, %d checks, %d failed\n", s_fails ? "FAILED" : "ALL PASS", s_checks_run, s_fails);
     return s_fails ? 1 : 0;

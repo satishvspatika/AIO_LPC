@@ -7,6 +7,9 @@ Units (port 80, through nginx, paths under /lpc/):
   GET /lpc/check?id=&p=&cc=&v=&c=&s=&t=[&w=] -> "OTA NONE", "OTA FW <file bytes> <file crc> <image crc>" or
                                          (v6.9.63, cc = the CTRL's running image) "OTA CTRL <same three>"
   GET /lpc/fw?id=&c=<file crc>&o=<offset>&n=<bytes>
+  LPC 7.03: a check with m=f (the unit's SD card is not working) is offered a main-board build as the binary
+  image the unit writes straight into flash ("OTA FW <image bytes> <image file crc> <image crc>"), made from
+  the uploaded .hex; its pieces are asked for by that file crc. CTRL files are not offered then (they need the card).
                                       -> "@<crc32 of the piece>\n" + the piece of the .hex file
 Office (port 5002, login): tabs Stations (send an update, see each station's state), Firmware files
 (upload), History, Password (change the admin password; kept hashed in the database, ota.env is the fallback).
@@ -227,6 +230,60 @@ def parse_firmware_hex(data):
         raise ValueError(f"unknown station type {profile}")
     version = bytes(img[off + 20:off + 36]).split(b"\0")[0].decode("ascii", "replace")
     return profile, version, crc, len(img)
+
+
+def hex_to_image(data):
+    """LPC 7.03: the image bytes of an uploaded (already checked) main-board .hex, from slot A's base: what a
+    unit with no SD card writes into its staging slot, byte for byte as the bootloader then checks it."""
+    mem, base = {}, 0
+    for raw in data.splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        rec = bytes.fromhex(line[1:].decode("ascii"))
+        addr, typ, payload = (rec[1] << 8) | rec[2], rec[3], rec[4:-1]
+        if typ == 0:
+            for i, b in enumerate(payload):
+                mem[base + addr + i] = b
+        elif typ == 1:
+            break
+        elif typ == 2:
+            base = int.from_bytes(payload, "big") << 4
+        elif typ == 4:
+            base = int.from_bytes(payload, "big") << 16
+    lo, hi = min(mem), max(mem)
+    if lo != SLOT_A_BASE or hi >= SLOT_A_BASE + SLOT_SIZE or len(mem) != hi - lo + 1:
+        raise ValueError("not a main-board image")
+    return bytes(mem[a] for a in range(lo, hi + 1))
+
+
+_LPC_BIN = {}                   # build id -> (image bytes, their CRC as 8 hex digits)
+_lpc_bin_lock = threading.Lock()
+
+
+def lpc_bin(build):
+    """LPC 7.03: (image, crc) of an LPC main-board build for a unit with no SD card, made once from its .hex."""
+    with _lpc_bin_lock:
+        got = _LPC_BIN.get(build["id"])
+        if got is None:
+            with open(build_file(build["id"], build["profile"]), "rb") as f:
+                img = hex_to_image(f.read())
+            got = (img, f"{zlib.crc32(img) & 0xFFFFFFFF:08X}")
+            _LPC_BIN[build["id"]] = got
+        return got
+
+
+def lpc_bin_build(con, file_crc):
+    """The LPC main-board build whose binary image has this CRC, with the image: (build, img) or (None, None)."""
+    marks = ",".join("?" * len(LPC_TYPES))
+    for b in con.execute(f"SELECT * FROM builds WHERE profile IN ({marks}) ORDER BY id DESC", tuple(LPC_TYPES)):
+        try:
+            img, crc = lpc_bin(b)
+        except (OSError, ValueError):
+            continue
+        if crc == file_crc:
+            return b, img
+    return None, None
 
 
 def parse_esp_bin(data):
@@ -557,7 +614,9 @@ def _hs_issues(v):
 
 HEALTH_RULES = [    # (field, test, class, text, what to do)
     ("sd", lambda v: v == "0", "bad", lambda v: "SD card fault",
-     "Records are not copied to the card. Re-seat or replace the SD card."),
+     "Records are kept in the unit's flash and still sent, but not copied to the card. Before LPC 7.03 the unit "
+     "also stops checking in and cannot be updated; from 7.03 it checks in and updates without the card. "
+     "Re-seat or replace the SD card."),
     ("wdt", lambda v: _f(v) >= 3, "bad", lambda v: f"{v} watchdog restarts",
      "The firmware hung and restarted several times in a day. Update to the latest firmware; if it goes on, bring the unit in."),
     ("wdt", lambda v: 1 <= _f(v) < 3, "wait", lambda v: f"{v} watchdog restart(s)",
@@ -662,6 +721,7 @@ def unit_check(q, ip):
     if not WAIT_VALUE.fullmatch(wait):
         wait = ""
     why = q.get("e", "")[:1].upper()     # 22 Nov 2026: with s=3, why the unit gave that image up
+    to_flash = q.get("m") == "f" and profile in LPC_TYPES    # LPC 7.03: no SD card, the image goes to flash
     key = station_key(stn)
     now = int(time.time())
     with _db_lock, db() as con:
@@ -733,6 +793,12 @@ def unit_check(q, ip):
             result = f"{held}: {build['version']} vs {version} on the unit"
         else:
             reply = f"OTA FW {build['size']} {build['file_crc']} {build['image_crc']}\n"
+            if to_flash:
+                try:
+                    img, bcrc = lpc_bin(build)
+                    reply = f"OTA FW {len(img)} {bcrc} {build['image_crc']}\n"
+                except (OSError, ValueError) as e:
+                    add_event(con, stn, f"No SD card on the unit, and no flash image of build #{build['id']} ({e}): its .hex offered")
             offered = build["image_crc"]
             hold = wait_reason(wait, profile)
             if st["offered_crc"] != offered:
@@ -753,11 +819,11 @@ def unit_check(q, ip):
         else:
             con.execute("UPDATE stations SET result=? WHERE key=?", (result, key))
         if offered is None:
-            reply = ctrl_check(con, st, stn, cc, status, tried) or reply
+            reply = ctrl_check(con, st, stn, cc, status, tried, to_flash) or reply
     return reply
 
 
-def ctrl_check(con, st, stn, cc, status, tried):
+def ctrl_check(con, st, stn, cc, status, tried, no_card=False):
     """v6.9.63: the CTRL file this station should get, as the reply, or None. Only once no main-board
     update is waiting, and only to a unit that says what its CTRL runs (v6.9.63 on)."""
     con.execute("UPDATE stations SET ctrl_crc=? WHERE key=?", (cc, st["key"]))
@@ -777,6 +843,8 @@ def ctrl_check(con, st, stn, cc, status, tried):
         result = "FAILED: the CTRL went back to its old firmware. Upload a new CTRL file to try again"
     elif not re.fullmatch(r"[0-9A-F]{8}", cc) or cc == "00000000":
         result = "waiting: the unit needs main firmware v6.9.63 or later first"
+    elif no_card:
+        result = "waiting: the unit's SD card is not working (a CTRL file needs it)"
     else:
         reply = f"OTA CTRL {b['size']} {b['file_crc']} {b['image_crc']}\n"
         offered = b["image_crc"]
@@ -798,31 +866,39 @@ def unit_piece(q):
         return 400, b"OTA BAD\n"
     if not re.fullmatch(r"[0-9A-F]{8}", file_crc) or off < 0 or n < 1 or n > MAX_PIECE:
         return 400, b"OTA BAD\n"
+    img = None
     with db() as con:
         build = con.execute("SELECT * FROM builds WHERE file_crc=?", (file_crc,)).fetchone()
+        if build is None:
+            build, img = lpc_bin_build(con, file_crc)    # LPC 7.03: the binary image, for a unit with no card
     if build is None:
         return 404, b"OTA GONE\n"
-    try:
-        with open(build_file(build["id"], build["profile"]), "rb") as f:
-            f.seek(off)
-            piece = f.read(n)
-    except OSError:
-        return 404, b"OTA GONE\n"
+    if img is not None:
+        piece = img[off:off + n]
+    else:
+        try:
+            with open(build_file(build["id"], build["profile"]), "rb") as f:
+                f.seek(off)
+                piece = f.read(n)
+        except OSError:
+            return 404, b"OTA GONE\n"
     if not piece:
         return 416, b"OTA END\n"
+    # Progress is kept against the .hex size, so the page's percentages hold for the binary too
+    got = off + len(piece) if img is None else (off + len(piece)) * build["size"] // len(img)
     with _db_lock, db() as con:
         col = "ctrl_result" if build["profile"] == CTRL_PROFILE else "result"
         st = con.execute("SELECT shown_id, progress FROM stations WHERE key=?", (station_key(stn),)).fetchone()
         con.execute(f"UPDATE stations SET progress=?, {col}=? WHERE key=?",
-                    (off + len(piece), f"downloading: {100 * (off + len(piece)) // build['size']}%", station_key(stn)))
+                    (got, f"downloading: {100 * got // build['size']}%", station_key(stn)))
         if st is not None:
             what = ("CTRL " if build["profile"] == CTRL_PROFILE else "") + build["version"]
             if off == 0 and (st["progress"] or 0) <= len(piece):     # not a first piece fetched again
                 add_event(con, st["shown_id"], f"Download of {what} started")
-            if off + len(piece) >= build["size"] > (st["progress"] or 0):
+            if got >= build["size"] > (st["progress"] or 0):
                 add_event(con, st["shown_id"], f"Downloaded all of {what} ({build['size'] // 1024} KB): installs when the slot ends")
     if build["profile"] != CTRL_PROFILE:
-        note_piece(station_key(stn), off + len(piece))
+        note_piece(station_key(stn), got)
     return 200, b"@%08X\n" % (zlib.crc32(piece) & 0xFFFFFFFF) + piece
 
 
@@ -1605,7 +1681,8 @@ def silent_text(s, h):
             seen.append(f"{v:g} {n}")
             clues.append(f"it had {v:g} {n} before")
     if h.get("sd") == "0":
-        clues.append("its SD card had a fault")
+        clues.append("its SD card had a fault (before LPC 7.03 that alone stops an LPC unit checking in, while it "
+                     "still sends its records)")
     res = s["result"] or ""
     if s["unit_status"] == "2" or res.startswith("on trial"):
         clues.append("it had just installed new firmware: if that firmware can't send, the unit goes back to the old "

@@ -78,7 +78,14 @@ Each station's problems are sorted into two levels (`HS_CODES`, `HEALTH_RULES`, 
 - Not listed (Health card only): an error logged now and then, fewer than 24 records waiting at the check,
   one power-on, an ESP32 night battery of 3.5-3.7 V (normal for Li-ion).
 - ESP32 units: SD card fault is Watch (15 Dec 2026). Their records and updates use their own flash; the card
-  only keeps a copy. LPC units always report sd=1 (a dead card stops their check, so it shows as no check-in).
+  only keeps a copy. LPC units before 7.03 always report sd=1 (a dead card stops their check, so it shows as
+  no check-in). From LPC 7.03 they report the card's real state (Act now) and check in without it.
+- LPC 7.03, unit with no SD card (15 Dec 2026): its check carries `m=f`. The office then offers the main-board
+  build as the binary image (made from the uploaded .hex, from slot A's base), which the unit writes straight
+  into its staging flash: `OTA FW <image bytes> <image file crc> <image crc>`; `/lpc/fw` serves pieces of it by
+  that crc. Progress is kept against the .hex size. CTRL files are not offered to it (they need the card).
+  An office server from before this change offers the .hex: the unit refuses it (too big for its flash) and logs
+  that the office server needs updating. Upload the same .hex files as before: nothing else changes.
 
 The tiles (Stations, Act now, Updating now, Up to date) are links (15 Dec 2026): on a type's Stations tab
 each one shows only its stations in the list (`&show=act|busy|ok`; click it again for all); on the main page

@@ -52,6 +52,8 @@ int fw_file_read(void *buf, uint32_t len)
 }
 void fw_file_close(void) { CHECK(s_open); s_open = false; }
 static char s_state[64] = "";
+static bool s_card = true;     /* LPC 7.03 */
+bool storage_sd_is_ok(void) { return s_card; }
 bool storage_state_load(const char *name, char *out, size_t size)
 {
     CHECK(!strcmp(name, HEALTH_FILENAME));
@@ -238,6 +240,14 @@ int main(void)
     CHECK(!strcmp(field(q, "sent"), "0") && !strcmp(field(q, "bk"), "0") && !strcmp(field(q, "ne"), "0"));
     CHECK(field(q, "bd") == NULL && field(q, "bn") == NULL && field(q, "err") == NULL);
     CHECK(!strcmp(field(q, "bmin"), "12.62") && !strcmp(field(q, "dur"), "0") && !strcmp(field(q, "day"), "20261118"));
+
+    /* LPC 7.03: the card's real state; with no card, its figures left out, the flash ones still sent */
+    CHECK(!strcmp(field(q, "sd"), "1"));
+    s_card = false;
+    q = health_query(&now, 4);
+    CHECK(!strcmp(field(q, "sd"), "0") && field(q, "dur") == NULL && field(q, "rst") == NULL && field(q, "wdt") == NULL);
+    CHECK(field(q, "sent") != NULL && field(q, "bmin") != NULL && !strcmp(field(q, "q"), "4") && !strcmp(field(q, "hs"), "OK"));
+    s_card = true;
 
     /* 6. No clock: nothing counted */
     snprintf(now.present_time, sizeof(now.present_time), "NO_CLOCK");

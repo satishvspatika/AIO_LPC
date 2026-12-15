@@ -331,12 +331,20 @@ const char *health_query(const telemetry_data_t *telem, uint32_t pending)
 
     const int bv = (int)(telem->bat1_volt * 100.0f + 0.5f);
     const int bmin = (day.bmin < 9999) ? day.bmin : bv;
+    /* LPC 7.03: the card's real state (was always sd=1: a unit with a dead card never got here). With no
+     * card, what comes from it (time on per slot from SLOTS.CSV, restart counts from HEALTH.DAT) is left
+     * out rather than sent as 0; the day's figures come from the flash logs and are sent as ever. */
+    const bool card = storage_sd_is_ok();
+    char from_card[48] = "";
+    if (card) {
+        snprintf(from_card, sizeof(from_card), "&dur=%ld&rst=%u&wdt=%u", scan.dur_n ? scan.dur_sum / scan.dur_n : 0L, rst, wdt);
+    }
     snprintf(s_query, sizeof(s_query),
              "&hs=%s&bv=%d.%02d&bmin=%d.%02d&sig=%d&net=%d&op=%s&day=%s&sent=%ld&bk=%ld%s%s&ne=%d%s%s"
-             "&q=%lu&dur=%ld&rst=%u&wdt=%u&sd=1&ctrl=%s&clk=%ld%s",
+             "&q=%lu%s&sd=%d&ctrl=%s&clk=%ld%s",
              hs, bv / 100, bv % 100, bmin / 100, bmin % 100, modem.csq_dbm, sim7600_slot_network(), op,
              day.day, (long)day.recs - wait, (long)day.late - wait, bd, bn, day.nerr,
              day.err[0] ? "&err=" : "", day.err, (unsigned long)pending,
-             scan.dur_n ? scan.dur_sum / scan.dur_n : 0L, rst, wdt, ctrl, sim7600_last_clock_drift(), gps);
+             from_card, card ? 1 : 0, ctrl, sim7600_last_clock_drift(), gps);
     return s_query;
 }

@@ -131,7 +131,7 @@ source by `build.sh` at `-O1`, the same level as the old prebuilt library. The p
 |---|---|---|---|
 | 0x00000 | 0 | 4 KB | Boot stub (56 bytes) |
 | 0x01000 | 1 | 4 KB | Settings (`flash_nvram`) |
-| 0x02000 | 2-8 | 28 KB | Bootloader (uses 1.8 KB). Linker limit set to 0x7000 so it can never reach the error log |
+| 0x02000 | 2-8 | 28 KB | Bootloader (uses 1.8 KB). Linker limit set to 0x7000 so it can never reach the error log. 7.03: sector 7 (0x7000) is checked blank as a guard; sector 8 (0x8000) keeps the OTA state for a unit with no SD card (16 records of 256 B; only when sector 7 is blank) |
 | 0x09000 | 9-11 | 12 KB | **Error log**: 48 pages of 256 B, a fixed ring |
 | 0x0C000 | 12-15 | 16 KB | Firmware update journal |
 | 0x10000 | 16 | 32 KB | Swap scratch |
@@ -541,6 +541,24 @@ Office page: `ctrl.hex` uploads as "CTRL, every type"; it can be chosen in Send 
 every station of the type as they are now) or per station (CTRL firmware: Gets); stations list and page show its
 state. CTRL's CRC not learned during the slot's hold (a late wake): the check asks the CTRL itself, only on check slots, a CTRL download or right after a CTRL install; a CTRL silent after its install is asked at check slots only. Host test `tests/ota_test.c` section 16 (mutation-checked); local server run: download identical, success,
 failure, main first.
+
+**7.03: check-in and update with no SD card.** Before 7.03 a dead card stopped the check (the unit still sent its
+records from flash) and the download needed the card, so such units could not be reached. Now:
+- The check runs without the card; records waiting are counted from the flash queue. The health report says
+  `sd=0` and leaves out the fields read from the card (`dur`, `rst`, `wdt`).
+- The check adds `&m=f`. The office then offers the binary image (made from the uploaded .hex), and the unit
+  writes it straight into staging (slot B, erased first) with the same 1 KB pieces; each 256-B page is checked
+  after it is written. Resume: from the piece holding the first blank page. A page that holds other data, or a
+  failed write: slot B erased, started again (once a slot).
+- Phase `L` (download to flash). Complete: `fw_update_slot_b_info` must give the image CRC and length offered,
+  for this unit's type (else `F`, `e=T`); damaged: fetched again up to 3 times (`e=D`). Then journal PENDING
+  and restart; the bootloader checks the whole image CRC before the swap, as for a card update. Trial and the
+  8-slot revert run as before.
+- The OTA state is kept in flash sector 8 as well as `OTA.DAT` (written only when it changes; 16 records with a
+  CRC, newest sequence wins), so a card that dies mid-update carries on from flash. Used only if sector 7 is blank
+  (the bootloader uses 1.8 KB of 2-8); otherwise the unit with no card checks in but takes no update.
+- Not without the card: CTRL files (they stay on the card while sent). An office server from before 7.03 answers
+  `m=f` with the .hex (too big for slot B): not taken, logged.
 
 ### 7.7 Health report (v6.9.60, `health.c`; office side in `ota_server/lpc_ota.py`)
 
