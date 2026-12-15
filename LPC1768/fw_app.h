@@ -54,4 +54,8 @@ extern uint32_t fw_hal_last_status;
 /* True from an update restart until the new firmware is confirmed healthy (about 30 s) */
 bool fw_app_trial_unconfirmed(void);
 
+/* LPC 7.03: one 256-byte flash page at addr (256-aligned, erased): len bytes of src, the rest 0xFF.
+ * Staged in fw_app.c's own main-RAM buffer, so callers need no page buffer of their own. */
+bool fw_hal_program_page(uint32_t addr, const void *src, uint32_t len);
+
 #endif /* FW_APP_H */

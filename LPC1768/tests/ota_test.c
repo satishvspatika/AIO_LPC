@@ -200,6 +200,13 @@ bool fw_hal_program(uint32_t addr, const void *src, uint32_t len)
     }
     return true;
 }
+bool fw_hal_program_page(uint32_t addr, const void *src, uint32_t len)
+{
+    uint8_t page[256];
+    CHECK(len <= sizeof(page));
+    memset(page, 0xFF, sizeof(page)); memcpy(page, src, len);
+    return fw_hal_program(addr, page, sizeof(page));
+}
 static uint32_t s_img_profile = UNIT_CFG;
 static uint8_t s_fw_bin[131072];
 static uint32_t s_bin_size;

@@ -105,10 +105,6 @@ typedef struct {
     uint8_t pad;
     uint32_t crc;           /* Over the fields before it */
 } ota_frec_t;
-static union {
-    uint8_t bytes[OTA_FSTATE_PAGE];
-    uint32_t align;
-} s_page;                    /* One flash page: a state record, or a page of slot B */
 
 /* CRC-32 as zlib's, a bit at a time (no table: a piece is 1 KB) */
 static uint32_t ota_crc32(const uint8_t *data, uint32_t len)
@@ -215,10 +211,8 @@ static void fstate_save(const ota_state_t *o)
         }
         page = 0;
     }
-    memset(s_page.bytes, 0xFF, sizeof(s_page.bytes));
-    memcpy(s_page.bytes, &r, sizeof(r));
     const uint32_t addr = OTA_FSTATE_BASE + page * OTA_FSTATE_PAGE;
-    if (!fw_hal_program(addr, s_page.bytes, OTA_FSTATE_PAGE) || memcmp(fw_hal_ptr(addr), s_page.bytes, sizeof(r)) != 0) {
+    if (!fw_hal_program_page(addr, &r, sizeof(r)) || memcmp(fw_hal_ptr(addr), &r, sizeof(r)) != 0) {
         ota_log("ERROR", "OTA: flash state write failed");
     }
 }
@@ -449,15 +443,14 @@ static int slot_b_put(uint32_t off, const uint8_t *data, uint32_t n)
     for (uint32_t done = 0; done < n; done += OTA_PAGE) {
         const uint32_t addr = FW_SLOT_B_BASE + off + done;
         const uint32_t k = (n - done < OTA_PAGE) ? (n - done) : OTA_PAGE;
-        memset(s_page.bytes, 0xFF, sizeof(s_page.bytes));
-        memcpy(s_page.bytes, data + done, k);
-        if (memcmp(fw_hal_ptr(addr), s_page.bytes, OTA_PAGE) == 0) {
+        if (memcmp(fw_hal_ptr(addr), data + done, k) == 0 && flash_blank(addr + k, OTA_PAGE - k)) {
             continue;       /* Already there (a piece fetched again after a break) */
         }
         if (!flash_blank(addr, OTA_PAGE)) {
             return 0;
         }
-        if (!fw_hal_program(addr, s_page.bytes, OTA_PAGE) || memcmp(fw_hal_ptr(addr), s_page.bytes, OTA_PAGE) != 0) {
+        if (!fw_hal_program_page(addr, data + done, k) || memcmp(fw_hal_ptr(addr), data + done, k) != 0 ||
+            !flash_blank(addr + k, OTA_PAGE - k)) {
             return -1;
         }
     }

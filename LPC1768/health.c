@@ -283,10 +283,6 @@ typedef struct {
     uint16_t pad;
     uint32_t crc;       /* Over the fields before it */
 } hf_rec_t;
-static union {
-    uint8_t bytes[HF_PAGE];
-    uint32_t align;
-} s_hf_page;
 
 static uint32_t hf_crc(const uint8_t *p, uint32_t len)
 {
@@ -356,9 +352,7 @@ static void hf_save(hf_rec_t *r, int newest)
         if (!hf_blank(addr, HF_PAGE)) {
             continue;   /* A torn write left this one */
         }
-        memset(s_hf_page.bytes, 0xFF, sizeof(s_hf_page.bytes));
-        memcpy(s_hf_page.bytes, r, sizeof(*r));
-        if (fw_hal_program(addr, s_hf_page.bytes, HF_PAGE) && memcmp(fw_hal_ptr(addr), r, sizeof(*r)) == 0) {
+        if (fw_hal_program_page(addr, r, sizeof(*r)) && memcmp(fw_hal_ptr(addr), r, sizeof(*r)) == 0) {
             return;
         }
     }

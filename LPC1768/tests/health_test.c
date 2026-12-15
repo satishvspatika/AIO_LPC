@@ -73,6 +73,14 @@ bool fw_hal_program(uint32_t addr, const void *src, uint32_t len)
     return true;
 }
 
+bool fw_hal_program_page(uint32_t addr, const void *src, uint32_t len)
+{
+    uint8_t page[256];
+    if (len > sizeof(page)) return false;
+    memset(page, 0xFF, sizeof(page)); memcpy(page, src, len);
+    return fw_hal_program(addr, page, sizeof(page));
+}
+
 static char s_state[64] = "";
 static bool s_card = true;     /* LPC 7.03 */
 bool storage_sd_is_ok(void) { return s_card; }

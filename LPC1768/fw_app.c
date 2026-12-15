@@ -83,9 +83,32 @@ static bool iap_prepare(uint32_t sector)
     return iap_run();
 }
 
+/* LPC 7.03: s_iap_src and s_cmd are shared by every caller, and callers run on different tasks (the main
+ * task: OTA, health counts, journal; the keypad update task: SD install). Each erase or write runs with
+ * the other tasks held off (once the scheduler runs; before it, at boot, there is only one), so a task
+ * switch between filling s_iap_src and the write can never put another task's data into flash. Interrupts
+ * stay as they were (the ROM call itself runs with them off). */
+static bool flash_hold(void)
+{
+    if (xTaskGetSchedulerState() != taskSCHEDULER_RUNNING) {
+        return false;
+    }
+    vTaskSuspendAll();
+    return true;
+}
+
+static void flash_release(bool held)
+{
+    if (held) {
+        (void)xTaskResumeAll();
+    }
+}
+
 bool fw_hal_erase(uint32_t sector)
 {
-    for (unsigned c = 0; c < sizeof(s_cclk_khz) / sizeof(s_cclk_khz[0]); c++) {
+    const bool held = flash_hold();
+    bool ok = false;
+    for (unsigned c = 0; c < sizeof(s_cclk_khz) / sizeof(s_cclk_khz[0]) && !ok; c++) {
         if (!iap_prepare(sector)) {
             continue;
         }
@@ -93,6 +116,23 @@ bool fw_hal_erase(uint32_t sector)
         s_cmd[1] = sector;
         s_cmd[2] = sector;
         s_cmd[3] = s_cclk_khz[c];
+        ok = iap_run();
+    }
+    flash_release(held);
+    return ok;
+}
+
+static bool program_staged(uint32_t addr, uint32_t len)
+{
+    for (unsigned c = 0; c < sizeof(s_cclk_khz) / sizeof(s_cclk_khz[0]); c++) {
+        if (!iap_prepare(sector_of(addr))) {
+            continue;
+        }
+        s_cmd[0] = 51;
+        s_cmd[1] = addr;
+        s_cmd[2] = (unsigned long)s_iap_src;
+        s_cmd[3] = len;
+        s_cmd[4] = s_cclk_khz[c];
         if (iap_run()) {
             return true;
         }
@@ -105,22 +145,24 @@ bool fw_hal_program(uint32_t addr, const void *src, uint32_t len)
     if (len > sizeof(s_iap_src)) {
         return false;
     }
+    const bool held = flash_hold();
     memcpy(s_iap_src, src, len);
-    src = s_iap_src;
-    for (unsigned c = 0; c < sizeof(s_cclk_khz) / sizeof(s_cclk_khz[0]); c++) {
-        if (!iap_prepare(sector_of(addr))) {
-            continue;
-        }
-        s_cmd[0] = 51;
-        s_cmd[1] = addr;
-        s_cmd[2] = (unsigned long)src;
-        s_cmd[3] = len;
-        s_cmd[4] = s_cclk_khz[c];
-        if (iap_run()) {
-            return true;
-        }
+    const bool ok = program_staged(addr, len);
+    flash_release(held);
+    return ok;
+}
+
+bool fw_hal_program_page(uint32_t addr, const void *src, uint32_t len)
+{
+    if (len > sizeof(s_iap_src)) {
+        return false;
     }
-    return false;
+    const bool held = flash_hold();
+    memset(s_iap_src, 0xFF, sizeof(s_iap_src));
+    memcpy(s_iap_src, src, len);
+    const bool ok = program_staged(addr, sizeof(s_iap_src));
+    flash_release(held);
+    return ok;
 }
 
 uint32_t fw_app_running_crc(void)
