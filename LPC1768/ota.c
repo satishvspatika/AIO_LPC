@@ -73,7 +73,7 @@ typedef struct {
 #define OTA_MAX_REFETCH     3   /* v6.9.64: a damaged file is fetched again at most this often */
 
 /* LPC 7.03: OTA state in flash (sector 8) and the card-less download into slot B */
-#define OTA_GUARD_BASE      0x00007000UL    /* Sector 7: blank on every unit, or sector 8 is not used */
+#define OTA_GUARD_BASE      0x00003000UL    /* Sector 3: blank on every unit (bootloader ends at 0x2720), or sector 8 is not used. 7.03: 4-7 hold the health counts (health.c) */
 #define OTA_GUARD_SIZE      0x1000UL
 #define OTA_FSTATE_SECTOR   8UL
 #define OTA_FSTATE_BASE     0x00008000UL
@@ -693,14 +693,15 @@ bool ota_keypad_status(const telemetry_data_t *telem, int csq_dbm, int net, cons
     static ota_state_t now_st;
     ota_read_state(&now_st, kp_text, sizeof(kp_text));
     const bool failed = (now_st.phase == 'F' || now_st.phase == 'f');
-    const uint32_t pending = storage_backlog_get_pending_count();
+    const bool card = storage_sd_is_ok();
+    const uint32_t pending = card ? storage_backlog_get_pending_count() : flash_log_pending_count();   /* 7.03 */
     const int bv = (int)(telem->bat1_volt * 100.0f + 0.5f);
     snprintf(s_path, sizeof(s_path),
              "/lpc/check?id=%.12s&p=%d&cc=%08lX&v=%s&c=%08lX&s=%c&t=%08lX&k=1&bv=%d.%02d&sig=%d&net=%d&op=%s&q=%lu&sd=%d",
              flash_nvram_get_station_id(), (int)UNIT_CFG, (unsigned long)fw_app_ctrl_crc(), FIRMWARE_VERSION,
              (unsigned long)fw_app_running_crc(), (now_st.phase == 'D' || now_st.phase == 'd' || now_st.phase == 'L') ? '1' : failed ? '3' : '0',
              (unsigned long)(failed ? now_st.image_crc : 0UL), bv / 100, bv % 100, csq_dbm, net, op[0] ? op : "NA",
-             (unsigned long)pending, storage_sd_is_ok() ? 1 : 0);
+             (unsigned long)pending, card ? 1 : 0);
     int len = 0, status = 0;
     hal_power_heartbeat();
     const char *body = sim7600_http_get(host, port, s_path, &len, &status);

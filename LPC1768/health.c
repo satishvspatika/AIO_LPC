@@ -7,7 +7,11 @@
  * These come from the unit's flash record and error logs, not the card: on 1922 (17 Nov 21:00) the card
  * lost every write of one slot, which counted from SLOTS.CSV would have looked like a missed slot.
  * Only the time on per slot still comes from SLOTS.CSV. The restart counts are kept in HEALTH.DAT,
- * written at a boot after a fault and after each report the server took. */
+ * written at a boot after a fault and after each report the server took.
+ * LPC 7.03: the restart counts and the time on per (scheduled) slot are also kept in flash (sectors 4-7, a
+ * ring of 64 records), since the last report taken. The restart counts are read from there whenever it is
+ * usable (a card that died after a restart cannot lose one); the time on per slot from SLOTS.CSV while the
+ * card works (as before: the last 24 h), else from flash. So a unit with no card reports all three. */
 #include "health.h"
 #include "user_config.h"
 #include "storage_log.h"
@@ -18,6 +22,8 @@
 #include "flash_log.h"
 #include "errlog.h"
 #include "intermcu_protocol.h"
+#include "boot/fw_layout.h"
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -256,6 +262,145 @@ static void scan_slots(health_scan_t *s, const char *now14)
     fw_file_close();
 }
 
+/* ---- LPC 7.03: the counts in flash ---- */
+#define HF_GUARD_BASE   0x00003000UL    /* Sector 3: blank on every unit (bootloader ends at 0x2720), or none of 4-8 is used */
+#define HF_GUARD_SIZE   0x1000UL
+#define HF_FIRST_SECTOR 4UL
+#define HF_SECTORS      4UL             /* 4-7: erased once in 64 writes, about every 16 h each (96 slots a day) */
+#define HF_BASE         0x00004000UL
+#define HF_PAGE         256UL
+#define HF_PAGES_PER    16UL
+#define HF_PAGES        (HF_SECTORS * HF_PAGES_PER)
+#define HF_MAGIC        0x31544C48UL    /* 'HLT1' */
+
+typedef struct {
+    uint32_t magic;
+    uint32_t seq;
+    uint16_t wdt;
+    uint16_t rst;
+    uint32_t dur_sum;   /* Seconds on, scheduled slots since the last report taken */
+    uint16_t dur_n;
+    uint16_t pad;
+    uint32_t crc;       /* Over the fields before it */
+} hf_rec_t;
+static union {
+    uint8_t bytes[HF_PAGE];
+    uint32_t align;
+} s_hf_page;
+
+static uint32_t hf_crc(const uint8_t *p, uint32_t len)
+{
+    uint32_t crc = 0xFFFFFFFFUL;
+    while (len--) {
+        crc ^= *p++;
+        for (int b = 0; b < 8; b++) {
+            crc = (crc >> 1) ^ (0xEDB88320UL & (0UL - (crc & 1UL)));
+        }
+    }
+    return ~crc;
+}
+
+static bool hf_blank(uint32_t addr, uint32_t len)
+{
+    const uint8_t *p = fw_hal_ptr(addr);
+    for (uint32_t i = 0; i < len; i++) {
+        if (p[i] != 0xFF) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool hf_usable(void)
+{
+    return hf_blank(HF_GUARD_BASE, HF_GUARD_SIZE);
+}
+
+/* The newest good record into *out (zeroed if none): its page, or -1 */
+static int hf_load(hf_rec_t *out)
+{
+    int best = -1;
+    memset(out, 0, sizeof(*out));
+    if (!hf_usable()) {
+        return -1;
+    }
+    for (uint32_t i = 0; i < HF_PAGES; i++) {
+        hf_rec_t r;
+        memcpy(&r, fw_hal_ptr(HF_BASE + i * HF_PAGE), sizeof(r));
+        if (r.magic == HF_MAGIC && r.crc == hf_crc((const uint8_t *)&r, offsetof(hf_rec_t, crc)) &&
+            (best < 0 || (int32_t)(r.seq - out->seq) > 0)) {
+            *out = r;
+            best = (int)i;
+        }
+    }
+    if (best < 0) {
+        memset(out, 0, sizeof(*out));
+    }
+    return best;
+}
+
+/* Written to the page after the newest; a sector is erased only as the ring enters it, so the newest
+ * record (in the sector before) survives a power cut during the erase */
+static void hf_save(hf_rec_t *r, int newest)
+{
+    r->magic = HF_MAGIC;
+    r->crc = hf_crc((const uint8_t *)r, offsetof(hf_rec_t, crc));
+    uint32_t page = (newest >= 0) ? ((uint32_t)newest + 1U) % HF_PAGES : 0U;
+    for (uint32_t tries = 0; tries < HF_PAGES; tries++, page = (page + 1U) % HF_PAGES) {
+        const uint32_t addr = HF_BASE + page * HF_PAGE;
+        if (page % HF_PAGES_PER == 0U && !hf_blank(addr, HF_PAGES_PER * HF_PAGE)) {
+            if (!fw_hal_erase(HF_FIRST_SECTOR + page / HF_PAGES_PER)) {
+                return;
+            }
+        }
+        if (!hf_blank(addr, HF_PAGE)) {
+            continue;   /* A torn write left this one */
+        }
+        memset(s_hf_page.bytes, 0xFF, sizeof(s_hf_page.bytes));
+        memcpy(s_hf_page.bytes, r, sizeof(*r));
+        if (fw_hal_program(addr, s_hf_page.bytes, HF_PAGE) && memcmp(fw_hal_ptr(addr), r, sizeof(*r)) == 0) {
+            return;
+        }
+    }
+}
+
+static void hf_change(int wdt_add, int rst_add, uint32_t dur, bool reset)
+{
+    if (!hf_usable()) {
+        return;
+    }
+    hf_rec_t r;
+    const int at = hf_load(&r);
+    if (reset) {
+        if (at >= 0 && r.wdt == 0 && r.rst == 0 && r.dur_n == 0) {
+            return;     /* Nothing to clear: no write */
+        }
+        r.wdt = r.rst = 0;
+        r.dur_sum = 0;
+        r.dur_n = 0;
+    }
+    if (r.wdt < 999 && wdt_add) {
+        r.wdt++;
+    }
+    if (r.rst < 999 && rst_add) {
+        r.rst++;
+    }
+    if (dur > 0 && r.dur_n < 60000U) {
+        r.dur_sum += dur;
+        r.dur_n++;
+    }
+    r.seq = (at >= 0) ? r.seq + 1U : 1U;
+    r.pad = 0;
+    hf_save(&r, at);
+}
+
+void health_note_slot(uint32_t seconds_on)
+{
+    if (seconds_on > 0) {
+        hf_change(0, 0, seconds_on, false);
+    }
+}
+
 /* HEALTH.DAT: "<watchdog restarts> <other fault restarts>" since the last report taken */
 static void load_counts(unsigned *wdt, unsigned *rst)
 {
@@ -278,11 +423,13 @@ void health_note_restart(bool watchdog)
     unsigned wdt, rst;
     load_counts(&wdt, &rst);
     save_counts(wdt + (watchdog ? 1U : 0U), rst + (watchdog ? 0U : 1U));
+    hf_change(watchdog ? 1 : 0, watchdog ? 0 : 1, 0, false);   /* 7.03: and in flash */
 }
 
 void health_sent(void)
 {
     save_counts(0, 0);
+    hf_change(0, 0, 0, true);
 }
 
 
@@ -306,6 +453,12 @@ const char *health_query(const telemetry_data_t *telem, uint32_t pending)
         wait = day.late;
     }
     load_counts(&wdt, &rst);
+    hf_rec_t hf;
+    const bool hf_ok = (hf_load(&hf) >= 0);
+    if (hf_ok) {
+        wdt = hf.wdt;   /* 7.03: flash, when it holds them (counted whether or not the card was working) */
+        rst = hf.rst;
+    }
     sim7600_get_status(&modem);
     clean_copy(op, sizeof(op), modem.carrier);
     clean_copy(ctrl, sizeof(ctrl), fw_app_845_version());
@@ -331,13 +484,16 @@ const char *health_query(const telemetry_data_t *telem, uint32_t pending)
 
     const int bv = (int)(telem->bat1_volt * 100.0f + 0.5f);
     const int bmin = (day.bmin < 9999) ? day.bmin : bv;
-    /* LPC 7.03: the card's real state (was always sd=1: a unit with a dead card never got here). With no
-     * card, what comes from it (time on per slot from SLOTS.CSV, restart counts from HEALTH.DAT) is left
-     * out rather than sent as 0; the day's figures come from the flash logs and are sent as ever. */
+    /* LPC 7.03: the card's real state (was always sd=1: a unit with a dead card never got here). The time
+     * on per slot from SLOTS.CSV while the card works, else from flash; the restart counts from flash (or
+     * HEALTH.DAT). With neither (no card, flash not usable) they are left out rather than sent as 0. */
     const bool card = storage_sd_is_ok();
     char from_card[48] = "";
     if (card) {
         snprintf(from_card, sizeof(from_card), "&dur=%ld&rst=%u&wdt=%u", scan.dur_n ? scan.dur_sum / scan.dur_n : 0L, rst, wdt);
+    } else if (hf_ok) {
+        snprintf(from_card, sizeof(from_card), "&dur=%lu&rst=%u&wdt=%u",
+                 hf.dur_n ? (unsigned long)(hf.dur_sum / hf.dur_n) : 0UL, rst, wdt);
     }
     snprintf(s_query, sizeof(s_query),
              "&hs=%s&bv=%d.%02d&bmin=%d.%02d&sig=%d&net=%d&op=%s&day=%s&sent=%ld&bk=%ld%s%s&ne=%d%s%s"

@@ -19,6 +19,9 @@ void health_sent(void);
 /* At boot, after a restart that wasn't a plain power-on: counted for the next report */
 void health_note_restart(bool watchdog);
 
+/* LPC 7.03: a scheduled slot ended after this many seconds on (kept in flash for a unit with no card) */
+void health_note_slot(uint32_t seconds_on);
+
 /* The counting of SLOTS.CSV rows (now only the time on per slot), for the host test: feed it rows */
 typedef struct {
     int rows;           /* Distinct slots seen */

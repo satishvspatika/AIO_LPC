@@ -131,7 +131,7 @@ source by `build.sh` at `-O1`, the same level as the old prebuilt library. The p
 |---|---|---|---|
 | 0x00000 | 0 | 4 KB | Boot stub (56 bytes) |
 | 0x01000 | 1 | 4 KB | Settings (`flash_nvram`) |
-| 0x02000 | 2-8 | 28 KB | Bootloader (uses 1.8 KB). Linker limit set to 0x7000 so it can never reach the error log. 7.03: sector 7 (0x7000) is checked blank as a guard; sector 8 (0x8000) keeps the OTA state for a unit with no SD card (16 records of 256 B; only when sector 7 is blank) |
+| 0x02000 | 2-8 | 28 KB | Bootloader (uses 1.8 KB). Linker limit set to 0x7000 so it can never reach the error log. 7.03: sector 3 (0x3000) is checked blank as a guard (the bootloader ends at 0x2720); sectors 4-7 keep the health counts (restarts, time on per slot: a ring of 64 records of 256 B); sector 8 (0x8000) keeps the OTA state (16 records). Neither is used unless sector 3 is blank |
 | 0x09000 | 9-11 | 12 KB | **Error log**: 48 pages of 256 B, a fixed ring |
 | 0x0C000 | 12-15 | 16 KB | Firmware update journal |
 | 0x10000 | 16 | 32 KB | Swap scratch |
@@ -545,7 +545,9 @@ failure, main first.
 **7.03: check-in and update with no SD card.** Before 7.03 a dead card stopped the check (the unit still sent its
 records from flash) and the download needed the card, so such units could not be reached. Now:
 - The check runs without the card; records waiting are counted from the flash queue. The health report says
-  `sd=0` and leaves out the fields read from the card (`dur`, `rst`, `wdt`).
+  `sd=0`. The restart counts (`rst`, `wdt`) and the time on per scheduled slot (`dur`) are kept in flash too
+  (sectors 4-7, since the last report taken), so it reports them without the card; with the card, `dur` is
+  from SLOTS.CSV (last 24 h) as before, and the restart counts from flash.
 - The check adds `&m=f`. The office then offers the binary image (made from the uploaded .hex), and the unit
   writes it straight into staging (slot B, erased first) with the same 1 KB pieces; each 256-B page is checked
   after it is written. Resume: from the piece holding the first blank page. A page that holds other data, or a
@@ -555,8 +557,10 @@ records from flash) and the download needed the card, so such units could not be
   and restart; the bootloader checks the whole image CRC before the swap, as for a card update. Trial and the
   8-slot revert run as before.
 - The OTA state is kept in flash sector 8 as well as `OTA.DAT` (written only when it changes; 16 records with a
-  CRC, newest sequence wins), so a card that dies mid-update carries on from flash. Used only if sector 7 is blank
+  CRC, newest sequence wins), so a card that dies mid-update carries on from flash. Used only if sector 3 is blank
   (the bootloader uses 1.8 KB of 2-8); otherwise the unit with no card checks in but takes no update.
+- Without the card, a missed check is not retried the same day (the retry note `OTA_RETRY` is on the card):
+  the next check slot asks. MENU SEND STATUS counts the flash queue (`q=`) as the slot check does.
 - Not without the card: CTRL files (they stay on the card while sent). An office server from before 7.03 answers
   `m=f` with the .hex (too big for slot B): not taken, logged.
 

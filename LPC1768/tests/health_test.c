@@ -51,6 +51,28 @@ int fw_file_read(void *buf, uint32_t len)
     return (int)n;
 }
 void fw_file_close(void) { CHECK(s_open); s_open = false; }
+/* ---- LPC 7.03: flash (sector 3 guard, sectors 4-7 the health ring) ---- */
+static uint8_t s_flash[0x9000];
+static int s_erases[16], s_programs = 0;
+static bool s_erase_fails = false;
+const uint8_t *fw_hal_ptr(uint32_t addr) { CHECK(addr < sizeof(s_flash)); return &s_flash[addr]; }
+bool fw_hal_erase(uint32_t sec)
+{
+    CHECK(sec >= 4 && sec <= 7);    /* Nothing else, ever */
+    if (s_erase_fails) return false;
+    memset(&s_flash[sec * 0x1000], 0xFF, 0x1000);
+    s_erases[sec]++;
+    return true;
+}
+bool fw_hal_program(uint32_t addr, const void *src, uint32_t len)
+{
+    CHECK(len == 256 && addr % 256 == 0 && addr >= 0x4000 && addr < 0x8000);
+    for (uint32_t i = 0; i < len; i++) CHECK(s_flash[addr + i] == 0xFF);   /* Never over unerased bytes */
+    memcpy(&s_flash[addr], src, len);
+    s_programs++;
+    return true;
+}
+
 static char s_state[64] = "";
 static bool s_card = true;     /* LPC 7.03 */
 bool storage_sd_is_ok(void) { return s_card; }
@@ -122,6 +144,7 @@ static const char *field(const char *q, const char *name)
 
 int main(void)
 {
+    memset(s_flash, 0xFF, sizeof(s_flash));
     telemetry_data_t now;
     memset(&now, 0, sizeof(now));
     snprintf(now.present_time, sizeof(now.present_time), "20261118130102");
@@ -241,12 +264,85 @@ int main(void)
     CHECK(field(q, "bd") == NULL && field(q, "bn") == NULL && field(q, "err") == NULL);
     CHECK(!strcmp(field(q, "bmin"), "12.62") && !strcmp(field(q, "dur"), "0") && !strcmp(field(q, "day"), "20261118"));
 
-    /* LPC 7.03: the card's real state; with no card, its figures left out, the flash ones still sent */
+    /* LPC 7.03: the card's real state. With no card the time on per slot and the restart counts come from
+     * flash (since the last report taken) */
     CHECK(!strcmp(field(q, "sd"), "1"));
+    health_sent();
+    health_note_slot(40); health_note_slot(20); health_note_slot(0);   /* 0: not counted */
     s_card = false;
+    health_note_restart(true); health_note_restart(false); health_note_restart(false);   /* card dead: flash only */
     q = health_query(&now, 4);
-    CHECK(!strcmp(field(q, "sd"), "0") && field(q, "dur") == NULL && field(q, "rst") == NULL && field(q, "wdt") == NULL);
-    CHECK(field(q, "sent") != NULL && field(q, "bmin") != NULL && !strcmp(field(q, "q"), "4") && !strcmp(field(q, "hs"), "OK"));
+    CHECK(!strcmp(field(q, "sd"), "0") && !strcmp(field(q, "dur"), "30") && !strcmp(field(q, "wdt"), "1") && !strcmp(field(q, "rst"), "2"));
+    CHECK(!strcmp(field(q, "hs"), "WDOG.CRASH"));
+    CHECK(field(q, "sent") != NULL && field(q, "bmin") != NULL && !strcmp(field(q, "q"), "4"));
+    /* The card back: restarts counted while it was dead are still reported; time on per slot from SLOTS.CSV */
+    s_card = true;
+    q = health_query(&now, 0);
+    CHECK(!strcmp(field(q, "wdt"), "1") && !strcmp(field(q, "rst"), "2") && !strcmp(field(q, "dur"), "0"));
+    /* Report taken: all start again, in flash too */
+    health_sent(); s_card = false;
+    q = health_query(&now, 0);
+    CHECK(!strcmp(field(q, "dur"), "0") && !strcmp(field(q, "wdt"), "0") && !strcmp(field(q, "rst"), "0") && !strcmp(field(q, "hs"), "OK"));
+    /* A month of slots: the ring wraps, each sector erased only as it is entered, the sum always right */
+    {
+        int progs = s_programs;
+        for (int i = 1; i <= 96 * 30; i++) health_note_slot((uint32_t)(i % 7 == 0 ? 50 : 20));
+        CHECK(s_programs - progs == 96 * 30);
+        q = health_query(&now, 0);
+        /* 2880 slots: 411 of 50 s, 2469 of 20 s -> 24.28 s */
+        CHECK(!strcmp(field(q, "dur"), "24"));
+        CHECK(s_erases[4] >= 40 && s_erases[4] <= 48 && s_erases[7] >= 40 && s_erases[7] <= 48);
+    }
+    /* A torn page (power cut while writing) where the next record goes: skipped, nothing lost */
+    {
+        health_sent(); health_note_slot(10);
+        int newest = -1; uint32_t best = 0;
+        for (int i = 0; i < 64; i++) {
+            uint32_t m, sq; memcpy(&m, &s_flash[0x4000 + i * 256], 4); memcpy(&sq, &s_flash[0x4000 + i * 256 + 4], 4);
+            if (m == 0x31544C48UL && (newest < 0 || (int32_t)(sq - best) > 0)) { newest = i; best = sq; }
+        }
+        const int next = (newest + 1) % 64;
+        if (next % 16 != 0) s_flash[0x4000 + next * 256 + 3] = 0x00;
+        health_note_slot(30);
+        q = health_query(&now, 0);
+        CHECK(!strcmp(field(q, "dur"), "20"));
+    }
+    /* A damaged newest record (bad CRC): the one before it is used */
+    {
+        health_sent(); health_note_slot(10); health_note_slot(30);
+        int newest = -1; uint32_t best = 0;
+        for (int i = 0; i < 64; i++) {
+            uint32_t m, sq; memcpy(&m, &s_flash[0x4000 + i * 256], 4); memcpy(&sq, &s_flash[0x4000 + i * 256 + 4], 4);
+            if (m == 0x31544C48UL && (newest < 0 || (int32_t)(sq - best) > 0)) { newest = i; best = sq; }
+        }
+        s_flash[0x4000 + newest * 256 + 12] ^= 0x01;
+        q = health_query(&now, 0);
+        CHECK(!strcmp(field(q, "dur"), "10"));
+    }
+    /* Sector 3 not blank: flash not used (no write, fields left out with no card, card figures as before) */
+    {
+        s_flash[0x3200] = 0x00;
+        int progs = s_programs;
+        health_note_slot(99); health_note_restart(true); health_sent();
+        CHECK(s_programs == progs);
+        q = health_query(&now, 0);
+        CHECK(field(q, "dur") == NULL && field(q, "rst") == NULL && field(q, "wdt") == NULL);
+        s_card = true;
+        q = health_query(&now, 0);
+        CHECK(field(q, "dur") != NULL && !strcmp(field(q, "wdt"), "0"));
+        s_flash[0x3200] = 0xFF;
+    }
+    /* An erase that fails: no write over old data, no crash; the old record still read */
+    {
+        s_card = false;
+        int progs = s_programs;
+        s_erase_fails = true;
+        for (int i = 0; i < 70; i++) health_note_slot(5);
+        s_erase_fails = false;
+        CHECK(s_programs > progs);
+        q = health_query(&now, 0);
+        CHECK(field(q, "dur") != NULL);
+    }
     s_card = true;
 
     /* 6. No clock: nothing counted */

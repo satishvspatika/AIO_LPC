@@ -1946,6 +1946,9 @@ static void run_slot(telemetry_data_t *telem, int min, int sec, int32_t slot_id)
              duration_sec, s_bat, boot_mode, (unsigned int)ui_get_backlog_count());
     storage_log_debug("SLOT_END", s_slot_line);
     storage_log_slot(s_slot_line);
+    if (ui_was_scheduled_boot()) {
+        health_note_slot(duration_sec);     /* 7.03: time on per slot, in flash too (health.c) */
+    }
     {
         uint32_t link_bytes, link_frames, link_good;
         intermcu_get_link_stats(&link_bytes, &link_frames, &link_good, NULL, 0);

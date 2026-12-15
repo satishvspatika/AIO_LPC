@@ -787,8 +787,8 @@ int main(void)
     /* A CTRL file needs the card */
     fresh(); s_sd_ok = false; s_server = SRV_CTRL;
     CHECK(!step(DAILY)); CHECK(s_piece_calls == 0 && strstr(s_log, "CTRL file needs the SD card"));
-    /* Sector 7 not blank (something else is there): checks in without m=f, takes nothing, sector 8 untouched */
-    fresh(); s_sd_ok = false; s_flash[0x7100] = 0x12; s_server = SRV_OFFER;
+    /* Sector 3 not blank (something else is there): checks in without m=f, takes nothing, sector 8 untouched */
+    fresh(); s_sd_ok = false; s_flash[0x3100] = 0x12; s_server = SRV_OFFER;
     CHECK(!step(DAILY));
     CHECK(s_check_calls == 1 && !strstr(s_last_check, "&m=f") && s_piece_calls == 0 && s_erases8 == 0 && s_programs == 0);
     /* With a card: the state is mirrored to flash; the card dies mid-download: started again into flash */
