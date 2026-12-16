@@ -53,3 +53,6 @@ cc $F -I$O -I$R/LPC1768 -o $O/slt $R/LPC1768/tests/sms_list_test.c $R/LPC1768/sm
 sed -n '/RECORD_TWICE_BEGIN/,/RECORD_TWICE_END/p' $R/LPC1768/intermcu_protocol.c > $O/record_twice.inc
 sed -n '/WEB_PAGE_BEGIN/,/WEB_PAGE_END/p' $R/LPC1768/sim7600_driver.c > $O/web_page.inc
 cc $F -I$O -o $O/rtw $R/LPC1768/tests/record_twice_test.c && $O/rtw | tail -1
+# 7.06: the rain total returned to a restarted CTRL, checked against what it then reports
+sed -n '/RAIN_RETURN_BEGIN/,/RAIN_RETURN_END/p' $R/LPC1768/main.c > $O/rain_return.inc
+cc $F -I$O -I$R/LPC1768 -o $O/rrt $R/LPC1768/tests/rain_return_test.c && $O/rrt | tail -1

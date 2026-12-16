@@ -1485,18 +1485,77 @@ static bool parse_record_total(const char *record, char *ts, size_t ts_size, uns
 }
 /* RAIN_PARSE_END */
 
+#if (UNIT_CFG != KSNDMC_TWS)
+/* RAIN_RETURN_BEGIN */
+/* 7.06: the total handed back with $T has no check of its own, and a digit changed on the cable would
+ * raise CUM_RF until 08:45. What the CTRL then reports (in frames that are checked) must be what it had
+ * plus what was returned, plus the rain of a slot closed in between. A higher total is thrown away: $R
+ * restarts the CTRL's at 0, and the never-dip rule carries CUM_RF on from this unit's own last record.
+ * (A lower one needs nothing: that rule covers it.) */
+static bool s_rain_back_check = false;  /* A total was returned and not yet checked */
+static long s_rain_back_want;           /* Tips */
+static char s_rain_back_slot[16];       /* The CTRL's last slot when it was sent */
+
+static long mm_to_tips(float mm)
+{
+    return (long)(mm / RF_BUCKET_RESOLUTION + 0.5f);
+}
+
+static void rain_return_sent(const telemetry_data_t *before, unsigned long tips)
+{
+    s_rain_back_want = mm_to_tips(before->rf_cum_mm) + (long)tips;
+    strncpy(s_rain_back_slot, before->slot_time, sizeof(s_rain_back_slot) - 1);
+    s_rain_back_check = true;
+}
+
+/* use: the readings a record is about to be made from, or NULL */
+static void __attribute__((noinline)) rain_return_check(telemetry_data_t *use)
+{
+    static telemetry_data_t now;
+    if (!s_rain_back_check || intermcu_845_wants_rain_total()) {
+        return;     /* Nothing returned, or the CTRL has not taken it yet */
+    }
+    if (!intermcu_get_telemetry(&now)) {
+        return;     /* Asked for after the test above: never from before the CTRL took it */
+    }
+    long most = s_rain_back_want;
+    if (strncmp(now.slot_time, s_rain_back_slot, 14) != 0) {
+        most += (long)now.rf_tips_15m;
+    }
+    long have = mm_to_tips(now.rf_cum_mm);
+    if (have <= most) {
+        s_rain_back_check = false;
+        return;
+    }
+    char msg[96];
+    snprintf(msg, sizeof(msg), "CTRL took a wrong rain total (%ld tips, not %ld): restarted from the records", have, most);
+    storage_log_debug("ERROR", msg);
+    hal_power_rain_reset();     /* Checked again: sent once more if the CTRL missed it */
+    if (use) {
+        use->rf_cum_mm = 0.0f;  /* keep_cum_from_dipping() puts back the record's total and this slot's rain */
+    }
+}
+/* RAIN_RETURN_END */
+#endif
+
 /* CUM_RF must never dip. The LPC845 keeps the total in RAM, so after a restart it asks for it back:
  * this returns the total from the newest stored record, if that is from the same rain day. The
  * LPC845 adds it once, on top of any tips since the restart. Only the rain that fell while it had
  * no power is missing. */
 static void rain_total_restore_step(const telemetry_data_t *telem)
 {
+    static portTickType s_next_try = 0;
+    portTickType now = xTaskGetTickCount();
     if (!intermcu_845_wants_rain_total()) {
+#if (UNIT_CFG != KSNDMC_TWS)
+        if ((long)(now - s_next_try) >= 0) {
+            s_next_try = now + (3000 / portTICK_RATE_MS);
+            rain_return_check(NULL);
+        }
+#endif
         return;
     }
 
-    static portTickType s_next_try = 0;
-    portTickType now = xTaskGetTickCount();
     if ((long)(now - s_next_try) < 0) {
         return;
     }
@@ -1520,6 +1579,9 @@ static void rain_total_restore_step(const telemetry_data_t *telem)
     snprintf(s_slot_line, sizeof(s_slot_line), "CTRL restarted: this profile has no rain total");
 #endif
     storage_log_debug("RAIN", s_slot_line);
+#if (UNIT_CFG != KSNDMC_TWS)
+    rain_return_sent(telem, tips);
+#endif
     hal_power_rain_restore(tips);
 }
 
@@ -1849,6 +1911,7 @@ static void run_slot(telemetry_data_t *telem, int min, int sec, int32_t slot_id)
     (void)ctrl_had_no_record;
 #endif
 #if (UNIT_CFG != KSNDMC_TWS)
+    rain_return_check(telem);
     keep_cum_from_dipping(telem);
 #endif
     note_values_out_of_range(telem);
