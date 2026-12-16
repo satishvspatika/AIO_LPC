@@ -41,6 +41,14 @@ The health app (port 80, 8000) and the BIH dashboard (port 5001) are separate an
 - **Removing a station**: "Remove station" at the bottom of its page, or "Remove" next to a stale one (no check-in
   for 26 h) in Needs attention. Its health history goes; History keeps its events. A unit that checks in again
   comes back as a new station.
+- **Commands** (16 Dec 2026, AIO9 ESP32 7.06 on; LPC later): Get status, Get location, Get settings and Check for update
+  now, to any number of stations. A unit asks once an hour, after its record, and in each of the next 4 slots after a
+  command or a SEND STATUS.
+- **Change settings** (on Commands, or a station's page), one station at a time: all the VARSHA SMS commands (stop/resume,
+  clock, server 2, server mode, office numbers, office server, station ID, erase). The link to the units is plain HTTP, so
+  these are signed: `LPCOTA_CMD_KEY` in `ota.env` must be the same text as `SEC_OFFICE_CMD` in the AIO9 `secrets.h`
+  (never in git). Without it the page says so and sends none. Signed is not encrypted: what is sent can be read on the way.
+  Test: `AIO9_5.0/bench/tests/test_office_cmd.sh`.
 - **Theme**: Auto (follows the device), Light or Dark, top right; remembered per browser.
 - **Send an update** (on each type's tab): choose the firmware, tick the stations, Send. "Every station of this
   type" also covers stations that check in later. Try one station first.

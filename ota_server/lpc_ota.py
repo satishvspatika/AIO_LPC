@@ -43,6 +43,7 @@ PORT = int(os.environ.get("LPCOTA_PORT", "5002"))
 BIND = os.environ.get("LPCOTA_BIND", "0.0.0.0")
 ADMIN_USER = os.environ.get("LPCOTA_USER", "admin")
 ADMIN_PASSWORD = os.environ.get("LPCOTA_PASSWORD", "")
+CMD_KEY = os.environ.get("LPCOTA_CMD_KEY", "").strip()     # signs the commands that change something (AIO9 secrets.h, SEC_OFFICE_CMD)
 
 SLOT_A_BASE = 0x18000
 SLOT_SIZE = 0x20000
@@ -64,6 +65,7 @@ ESP_UI = ("Nuvoton", "Matrix")
 ESP_TYPES = {b + ui: f"ESP32 · {name} · {ESP_UI[ui]}" for b, name in ESP_BASES.items() for ui in (0, 1)}
 # DWLR (radar water-level) stations: ESP32 too, same AIOOTA1 block and requests (DWLR ota_esp.ino, from
 # DWLR-D15-S.13). One type per network; no UI variant and no daily health report.
+BIHAR_ESP = (12, 13)       # their server takes 8-digit station numbers, the others 6
 DWLR_TYPES = {28: "ESP32 · DWLR · SPATIKA", 30: "ESP32 · DWLR · KSNDMC"}   # daily health report from DWLR-D15-S.22
 ESP_TYPES.update(DWLR_TYPES)
 TYPES.update(ESP_TYPES)
@@ -413,17 +415,23 @@ def init_db():
         # 26 Nov 2026 (user): an older target is sent only once confirmed for that build (its image id)
         if "downgrade_ok" not in cols:
             con.execute("ALTER TABLE stations ADD COLUMN downgrade_ok TEXT DEFAULT ''")
-        # 16 Dec 2026: office commands. poll_at: when the unit last asked for one (AIO9 7.06: every slot)
+        # 16 Dec 2026: office commands. poll_at: when the unit last asked for one (AIO9 7.06: every hour)
         if "poll_at" not in cols:
             con.execute("ALTER TABLE stations ADD COLUMN poll_at INTEGER DEFAULT 0")
         # poll_ver: the firmware it named in that question. Kept apart from version (its last check), which
         # the "Now running" history is made from
         if "poll_ver" not in cols:
             con.execute("ALTER TABLE stations ADD COLUMN poll_ver TEXT DEFAULT ''")
+        # poll_sg: its last question could take signed commands (it carried a random number, z=)
+        if "poll_sg" not in cols:
+            con.execute("ALTER TABLE stations ADD COLUMN poll_sg INTEGER DEFAULT 0")
         con.execute("CREATE TABLE IF NOT EXISTS commands (id INTEGER PRIMARY KEY AUTOINCREMENT, key TEXT, cmd TEXT, at INTEGER,"
                     " sent_at INTEGER DEFAULT 0, sends INTEGER DEFAULT 0, done_at INTEGER DEFAULT 0,"
                     " state TEXT DEFAULT 'wait', reply TEXT DEFAULT '')")
         con.execute("CREATE INDEX IF NOT EXISTS commands_key ON commands (key, id)")
+        # arg: the text to sign and send for a command that changes something, '' for the others
+        if "arg" not in [c["name"] for c in con.execute("PRAGMA table_info(commands)")]:
+            con.execute("ALTER TABLE commands ADD COLUMN arg TEXT DEFAULT ''")
         if "fw_at" not in cols:
             con.execute("ALTER TABLE stations ADD COLUMN fw_at INTEGER DEFAULT 0")
             con.execute("ALTER TABLE stations ADD COLUMN fw_how TEXT DEFAULT ''")
@@ -906,17 +914,35 @@ def ctrl_check(con, st, stn, cc, status, tried, no_card=False):
 
 
 # ---------------------------------------------------------------- office commands (16 Dec 2026)
-# User: the VARSHA SMS commands from this page, as SMS is unreliable. A unit (AIO9 ESP32 7.06 on) asks every slot:
+# User: the VARSHA SMS commands from this page, as SMS is unreliable. A unit (AIO9 ESP32 7.06 on) asks once an hour,
+# and in each of the next 4 slots after a command or a SEND STATUS:
 #   GET /lpc/cmd?id=&p=&v=                         -> "CMD NONE" or "CMD <n> <NAME>"
 #   GET /lpc/cmd?id=&p=&v=&a=<n>&r=OK&<field>=...  its answer to command n; the reply may bring the next command
-# A command is given again until it is answered, cancelled, given CMD_OFFERS times or CMD_EXPIRES_S old. Only commands that change nothing
-# on the unit: this link is plain HTTP with no proof of who is asking.
+# A command is given again until it is answered, cancelled, given CMD_OFFERS times or CMD_EXPIRES_S old. These change nothing on the unit.
+#
+# Commands that change something (CHANGES): the link is plain HTTP, so they are signed (HMAC-SHA256, CMD_KEY) together with the random
+# number in the unit's question (z=):  "CMD <n> SET <made at> <signature> <text>". The unit refuses one that is made up, altered, for another
+# station or recorded earlier, runs a number only once, and signs its answer. The text is the SMS without VARSHA.
 COMMANDS = {"STATUS": ("Get status", "Battery, signal, records waiting, faults and sensors as they are now"),
             "GPS": ("Get location", "A fresh location from the network (takes the unit a minute or two)"),
             "CONFIG": ("Get settings", "Servers, sending mode and firmware build"),
             "UPDATE": ("Check for update now", "The unit looks for its firmware update in the same slot, not at its next twice-a-day check")}
 CMD_FIELDS = ("hs", "bv", "sv", "sig", "net", "op", "q", "sd", "rst", "wdt", "clk", "pon", "gps", "sens", "last", "now",
               "img", "unit", "mode", "s2", "srv", "nums", "stop", "fix")
+# name: (title, what it does, needs a tick or the station number typed)
+CHANGES = {"STOP": ("Stop sending", "Records stay on the unit and are not sent until Resume. It still answers here and by SMS", ""),
+           "RESUME": ("Resume sending", "Sends again from its next slot", ""),
+           "SET_TIME": ("Set the clock", "To this server's time (India)", ""),
+           "SET_SERVER_2": ("Set server 2", "Where a second copy of each record goes", ""),
+           "SERVER_2_OFF": ("Server 2 off", "Forgets server 2; the unit sends to server 1 only", ""),
+           "SET_SERVER_MODE": ("Send to", "Which servers get the records", ""),
+           "GET_NUM": ("List office numbers", "The numbers whose SMS commands the unit obeys", ""),
+           "ADD_NUM": ("Add an office number", "It may then change settings by SMS", ""),
+           "DEL_NUM": ("Remove an office number", "The last one can't be removed", ""),
+           "SET_OTA_SERVER": ("Change office server", "The unit then checks in there and no longer here", "sure"),
+           "OTA_SERVER_DEFAULT": ("Built-in office server", "Back to the address in its firmware", ""),
+           "SET_STN_ID": ("Change station ID", "Wipes the unit's records and unsent backlog. It comes back here as a new station", "sure"),
+           "ERASE_DATA": ("Erase all data", "Wipes the unit's records and unsent backlog, then it restarts. Nothing can bring them back", "id")}
 CMD_EXPIRES_S = 48 * 3600
 CMD_OFFERS = 8                  # given to the unit this many times at most: one it can't answer must not run every slot, or hold up the next
 CMD_KEPT = 50                   # commands kept per station
@@ -924,12 +950,12 @@ CMD_FIRST_FIRMWARE = (7, 6)
 
 
 def heard_at(s):
-    """When the unit was last heard from: its check, or (AIO9 7.06 on) its question for commands every slot."""
+    """When the unit was last heard from: its check, or (AIO9 7.06 on) its question for commands every hour."""
     return max(s["last_seen"] or 0, s["poll_at"] or 0)
 
 
 def cmd_version(s):
-    """The firmware the unit named last, in its check or in its question for commands. The question comes every slot,
+    """The firmware the unit named last, in its check or in its question for commands. The question comes every hour,
     the check twice a day: a unit just updated to 7.06 could not be sent a command until its next check."""
     return s["poll_ver"] if s["poll_ver"] and (s["poll_at"] or 0) >= (s["last_seen"] or 0) else s["version"]
 
@@ -943,23 +969,57 @@ def unit_cmd(q):
     if not re.fullmatch(r"[0-9A-Za-z]{1,12}", stn) or profile not in TYPES:
         return "CMD NONE\n"
     now = int(time.time())
+    z = q.get("z", "") if CMD_KEY and re.fullmatch(r"[0-9a-f]{16}", q.get("z", "")) else ""
     with _db_lock, db() as con:
+        if "g" in q:
+            change_answer(con, q, now)      # before the station is looked up: it may just have changed its number
         key = station_key(con, stn, profile)
         ver = q.get("v", "")
         if not re.fullmatch(r"[0-9A-Za-z.\-]{1,16}", ver):
             ver = ""
-        if con.execute("UPDATE stations SET poll_at=?, poll_ver=? WHERE key=?", (now, ver, key)).rowcount == 0:
+        if con.execute("UPDATE stations SET poll_at=?, poll_ver=?, poll_sg=? WHERE key=?", (now, ver, 1 if z else 0, key)).rowcount == 0:
             return "CMD NONE\n"         # not on the page yet: its first check puts it there
-        if re.fullmatch(r"[0-9]{1,12}", q.get("a", "")):
+        if re.fullmatch(r"[0-9]{1,12}", q.get("a", "")) and "g" not in q:
             reply = {k: q[k] for k in CMD_FIELDS if k in q and HEALTH_VALUE.fullmatch(q[k])}
-            con.execute("UPDATE commands SET state=?, done_at=?, reply=? WHERE id=? AND key=? AND state='wait' AND sent_at>0",
-                        ("done" if q.get("r") == "OK" else "unknown", now, json.dumps(reply, separators=(",", ":")), int(q["a"]), key))
-        c = con.execute("SELECT id, cmd FROM commands WHERE key=? AND state='wait' AND at>? AND sends<? ORDER BY id LIMIT 1",
+            # a signed command is done only by a signed answer
+            con.execute("UPDATE commands SET state=?, done_at=?, reply=? WHERE id=? AND key=? AND state='wait' AND sent_at>0"
+                        + (" AND arg=''" if q.get("r") != "BADSIG" else ""),
+                        ("done" if q.get("r") == "OK" else "badsig" if q.get("r") == "BADSIG" else "unknown", now, json.dumps(reply, separators=(",", ":")), int(q["a"]), key))
+        c = con.execute("SELECT id, cmd, arg, at FROM commands WHERE key=? AND state='wait' AND at>? AND sends<?"
+                        + ("" if z else " AND arg=''") + " ORDER BY id LIMIT 1",
                         (key, now - CMD_EXPIRES_S, CMD_OFFERS)).fetchone()
         if c is None:
             return "CMD NONE\n"
         con.execute("UPDATE commands SET sent_at=?, sends=sends+1 WHERE id=?", (now, c["id"]))
+        if c["arg"]:
+            text = c["arg"]
+            if c["cmd"] == "SET_TIME":
+                text = "SET_TIME " + time.strftime("%Y%m%d%H%M%S", time.gmtime(time.time() + 19800 + 2))   # +2 s: on its way
+            sig = cmd_sign(f"AIO9CMD1|{stn}|{z}|{c['id']}|{c['at']}|{text}")
+            return f"CMD {c['id']} SET {c['at']} {sig} {text}\n"
         return f"CMD {c['id']} {c['cmd']}\n"
+
+
+def cmd_sign(text):
+    return hmac.new(CMD_KEY.encode(), text.encode(), hashlib.sha256).hexdigest()
+
+
+def change_answer(con, q, now):
+    """A unit's signed answer to a command that changes something. Taken by the command's number alone (after SET_STN_ID
+    the unit may have another number), and also when the office had cancelled it: the unit did it."""
+    if not CMD_KEY or not re.fullmatch(r"[0-9]{1,12}", q.get("a", "")) or q.get("r") not in ("OK", "FAIL"):
+        return
+    c = con.execute("SELECT * FROM commands WHERE id=? AND arg<>'' AND state IN ('wait','cancel') AND sent_at>0", (int(q["a"]),)).fetchone()
+    m = q.get("m", "")
+    if c is None or not re.fullmatch(r"[ -~]{0,200}", m):
+        return
+    if not hmac.compare_digest(cmd_sign(f"AIO9ANS1|{c['id']}|{c['at']}|{q['r']}|{m}")[:32].encode(), q["g"].encode("utf-8", "replace")):
+        return
+    con.execute("UPDATE commands SET state=?, done_at=?, reply=? WHERE id=?",
+                ("done" if q["r"] == "OK" else "failed", now, json.dumps({"m": m}), c["id"]))
+    st = con.execute("SELECT shown_id, profile FROM stations WHERE key=?", (c["key"],)).fetchone()
+    if st:
+        add_event(con, st["shown_id"], f"Office command {CHANGES.get(c['cmd'], (c['cmd'],))[0]}: {m}", st["profile"])
 
 
 def command_block(s):
@@ -970,6 +1030,84 @@ def command_block(s):
     if v and v[0] == "" and v[1] >= CMD_FIRST_FIRMWARE:
         return ""
     return f"Needs firmware 7.06 or later; this station runs {cmd_version(s) or 'an unknown version'}."
+
+
+def change_block(s):
+    """Why this station can't be sent a change, or ''."""
+    if command_block(s):
+        return command_block(s)
+    if not CMD_KEY:
+        return "The server has no signing key yet (LPCOTA_CMD_KEY in ota.env): see the README."
+    if not s["poll_sg"]:
+        return "The unit has not asked for signed commands yet: it does within an hour, or in the slot after a SEND STATUS."
+    return ""
+
+
+def change_text(cmd, f, s):
+    """(text to send, '') or ('', what is wrong with the form)."""
+    v = {k: f.get(k, "").strip() for k in ("host", "port", "path", "key", "mode", "num", "id")}
+    host_ok = re.fullmatch(r"[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+", v["host"])
+    port_ok = re.fullmatch(r"[0-9]{1,5}", v["port"] or "80") and 1 <= int(v["port"] or 80) <= 65535
+    if cmd in ("STOP", "RESUME", "GET_NUM", "SET_TIME"):
+        return cmd, ""
+    if cmd == "SERVER_2_OFF":
+        return "SET_SERVER_2 OFF", ""
+    if cmd == "OTA_SERVER_DEFAULT":
+        return "SET_OTA_SERVER OFF", ""
+    if cmd == "SET_SERVER_2":
+        if not host_ok or len(v["host"]) > 60:
+            return "", "Server 2: give a host name or address, without http://."
+        if not port_ok:
+            return "", "Server 2: the port is 1 to 65535."
+        if not re.fullmatch(r"/[A-Za-z0-9._~/?&=%+-]{0,60}", v["path"]):
+            return "", "Server 2: the path starts with / and has at most 61 characters."
+        if not re.fullmatch(r"[A-Za-z0-9._-]{0,14}", v["key"]):
+            return "", "Server 2: the key has at most 14 letters, digits, dots, hyphens or underscores."
+        return f"SET_SERVER_2 host={v['host']};port={v['port'] or 80};path={v['path']}" + (f";key={v['key']}" if v["key"] else ""), ""
+    if cmd == "SET_SERVER_MODE":
+        return (f"SET_SERVER_MODE {v['mode']}", "") if v["mode"] in ("0", "1", "2") else ("", "Choose which servers.")
+    if cmd in ("ADD_NUM", "DEL_NUM"):
+        n = re.sub(r"[ +-]", "", v["num"])
+        return (f"{cmd} {n[-10:]}", "") if re.fullmatch(r"[0-9]{10,13}", n) else ("", "Give the 10-digit phone number.")
+    if cmd == "SET_OTA_SERVER":
+        if not host_ok or len(v["host"]) > 43 or not port_ok:
+            return "", "Office server: give a host name or address without http://, and a port 1 to 65535."
+        return f"SET_OTA_SERVER {v['host']} {v['port'] or 80}", ""
+    digits = 8 if s["profile"] in BIHAR_ESP else 6
+    if cmd == "SET_STN_ID":
+        ok = re.fullmatch(r"[0-9]{1,%d}" % digits, v["id"]) and int(v["id"])
+        return (f"SET_STN_ID {v['id']}", "") if ok else ("", f"The station ID is 1 to {digits} digits, not all 0.")
+    if cmd == "ERASE_DATA":
+        own = re.sub(r"[^0-9]", "", s["shown_id"])
+        ok = re.fullmatch(r"[0-9]{1,8}", v["id"]) and own and int(v["id"]) == int(own)
+        return (f"ERASE_DATA {int(own)}", "") if ok else ("", "Not erased: type this station's own number to confirm.")
+    return "", "No such command."
+
+
+def queue_change(cmd, f):
+    """Puts a command that changes something in one station's queue. Returns the message for the page."""
+    if cmd not in CHANGES:
+        return "No such command."
+    now = int(time.time())
+    with _db_lock, db() as con:
+        s = con.execute("SELECT * FROM stations WHERE key=?", (f.get("stn", ""),)).fetchone()
+        if s is None:
+            return "No such station."
+        if change_block(s):
+            return f"Not sent to {sid(s)}. {change_block(s)}"
+        if CHANGES[cmd][2] == "sure" and f.get("sure") != "1":
+            return f"Not sent: tick the box under {CHANGES[cmd][0]} first."
+        text, wrong = change_text(cmd, f, s)
+        if wrong:
+            return wrong
+        if con.execute("SELECT 1 FROM commands WHERE key=? AND arg=? AND state='wait' AND at>? AND sends<?",
+                       (s["key"], text, now - CMD_EXPIRES_S, CMD_OFFERS)).fetchone():
+            return f"{CHANGES[cmd][0]} is already waiting for {sid(s)}."
+        con.execute("INSERT INTO commands (key, cmd, at, arg) VALUES (?,?,?,?)", (s["key"], cmd, now, text))
+        con.execute("DELETE FROM commands WHERE key=? AND id NOT IN (SELECT id FROM commands WHERE key=?"
+                    " ORDER BY id DESC LIMIT ?)", (s["key"], s["key"], CMD_KEPT))
+        add_event(con, s["shown_id"], f"Office: {CHANGES[cmd][0]} asked for", s["profile"])
+        return f"{CHANGES[cmd][0]}: waiting for {sid(s)}, normally within the hour."
 
 
 def queue_commands(cmd, keys):
@@ -996,7 +1134,7 @@ def queue_commands(cmd, keys):
                     unset.append(sid(s))
     name, parts = COMMANDS[cmd][0], []
     if sent:
-        parts.append(f"{name}: waiting for {', '.join(sent)}. Each takes it at its next slot, normally within 15 minutes.")
+        parts.append(f"{name}: waiting for {', '.join(sent)}. Normally within the hour.")
     if unset:
         parts.append(f"No update is set for {', '.join(unset)}: choose one first, or the check finds nothing.")
     if already:
@@ -1720,7 +1858,7 @@ def attention_full(s, h):
         out.append(("bad", f"No check-in for {(now - heard_at(s)) // 3600} h",
                     "See the note on the station's page for the likely reason; check power, battery, antenna and SIM on site."))
     elif now - (s["last_seen"] or 0) > STALE_AFTER_S:
-        # AIO9 7.06 asks for commands every slot: that contact must not hide an update check that stopped
+        # AIO9 7.06 asks for commands once an hour: that contact must not hide an update check that stopped
         out.append(("bad", f"No update check for {(now - s['last_seen']) // 3600} h" if s["last_seen"] else "No update check yet",
                     "The unit is in contact (it asks for commands) but its update check and health report don't arrive."
                     " Send it \"Check for update now\" from the Commands page."))
@@ -2419,11 +2557,15 @@ def stations_tab(ptype, search, show=""):
 def command_state(c):
     """(pill class, text) of a command."""
     if c["state"] == "done":
-        return "ok", "Answered"
+        return "ok", "Done" if c["arg"] else "Answered"
     if c["state"] == "cancel":
         return "off", "Cancelled"
     if c["state"] == "unknown":
         return "bad", "Not known to this firmware"
+    if c["state"] == "failed":
+        return "bad", "Not done"
+    if c["state"] == "badsig":
+        return "bad", "Refused: signing keys differ"
     if int(time.time()) - c["at"] > CMD_EXPIRES_S:
         return "bad", "No answer in 48 h"
     if c["sends"] >= CMD_OFFERS and int(time.time()) - c["sent_at"] > 900:
@@ -2433,6 +2575,13 @@ def command_state(c):
 
 def command_reply(c):
     """The unit's answer in words (HTML)."""
+    if c["arg"] and c["state"] in ("done", "failed"):
+        try:
+            return esc(json.loads(c["reply"] or "{}").get("m", ""))
+        except ValueError:
+            return ""
+    if c["state"] == "badsig":
+        return "LPCOTA_CMD_KEY on the server is not the key in the unit's firmware."
     if c["state"] != "done":
         return ""
     try:
@@ -2477,6 +2626,43 @@ def command_reply(c):
     return ", ".join(out)
 
 
+def change_detail(c):
+    """What a change was asked for, under its name: "SET_SERVER_MODE 2" -> "2". A server key is not shown."""
+    v = (c["arg"] or "").partition(" ")[2]
+    if not v or v == "OFF":
+        return ""
+    return f"<div class='sub'>{esc(re.sub(r';key=.*', ';key=…', v))}</div>"
+
+
+def changes_card(s, back):
+    """The forms for the commands that change something, for one station. One form each, so Enter in a field can only
+    send that field's own command."""
+    why = change_block(s)
+    h = [f"<div class='card' id='changes'><h2>Change settings on {esc(sid(s))}</h2>"]
+    if why:
+        return h[0] + f"<p class='hint' style='margin:0'>{esc(why)}</p></div>"
+    h.append("<p class='hint'>The VARSHA SMS commands, sent from here. The unit takes them when it asks, normally within the hour, "
+             "and answers with what it did.</p><div class='scroll'><table class='list'>")
+
+    def text(name, hint, size=18, kind="text"):
+        return f"<input type='{kind}' name='{name}' placeholder='{esc(hint)}' aria-label='{esc(hint)}' size='{size}' autocomplete='off'> "
+    fields = {"SET_SERVER_2": text("host", "Host name or IP", 24) + text("port", "Port (80)", 7) + text("path", "/path", 20)
+              + text("key", "Key (if any)", 12),
+              "SET_SERVER_MODE": "<select name='mode' aria-label='Which servers'><option value=''>Choose…</option><option value='0'>Server 1 only</option>"
+                                 "<option value='1'>Server 2 only</option><option value='2'>Both servers</option></select> ",
+              "ADD_NUM": text("num", "10-digit number", 14, "tel"), "DEL_NUM": text("num", "10-digit number", 14, "tel"),
+              "SET_OTA_SERVER": text("host", "Host name or IP", 24) + text("port", "Port (80)", 7),
+              "SET_STN_ID": text("id", "New station ID", 14),
+              "ERASE_DATA": text("id", f"Type {sid(s)} to confirm", 22)}
+    for cmd, (title, tip, confirm) in CHANGES.items():
+        sure = "<label style='white-space:nowrap'><input type='checkbox' name='sure' value='1'> I am sure</label> " if confirm == "sure" else ""
+        h.append(f"<tr><td><b>{esc(title)}</b><div class='sub'>{esc(tip)}</div></td><td>"
+                 f"<form method='post' action='/cmd/change' class='row' style='margin:0'><input type='hidden' name='stn' value='{esc(s['key'])}'>"
+                 f"<input type='hidden' name='cmd' value='{cmd}'><input type='hidden' name='back' value='{esc(back)}'>"
+                 f"{fields.get(cmd, '')}{sure}<button class='{'del ' if confirm else ''}small'>{'Erase' if cmd == 'ERASE_DATA' else 'Send'}</button></form></td></tr>")
+    return "".join(h) + "</table></div></div>"
+
+
 def commands_log(rows, with_station):
     """The table of commands (rows: commands joined with shown_id), newest first."""
     if not rows:
@@ -2492,7 +2678,7 @@ def commands_log(rows, with_station):
         if c["done_at"] and answer:
             answer = f"{answer}<div class='sub'>{esc(when(c['done_at']))}</div>"
         h.append("<tr>" + (f"<td class='nw'><a href='/s?k={esc(c['key'])}'><b>{esc(sid(c))}</b></a></td>" if with_station else "")
-                 + f"<td class='nw'>{esc(COMMANDS.get(c['cmd'], (c['cmd'],))[0])}</td><td class='seen'>{esc(when(c['at']))}</td>"
+                 + f"<td class='nw'>{esc((COMMANDS.get(c['cmd']) or CHANGES.get(c['cmd']) or (c['cmd'],))[0])}{change_detail(c)}</td><td class='seen'>{esc(when(c['at']))}</td>"
                  f"<td class='nw'><div class='upd'><span class='pill {cls}'>{esc(text)}</span>{cancel}</div></td>"
                  f"<td>{answer or '<span class=mute>—</span>'}</td></tr>")
     return "".join(h) + "</table></div>"
@@ -2547,8 +2733,8 @@ def commands_script(key=""):
 def commands_card(s, rows):
     """The Commands card on a station's page."""
     why = command_block(s)
-    h = ("<div class='card' id='commands'><h2>Commands</h2><p class='hint'>The unit asks for commands at every slot, after "
-         "sending its record: the answer normally comes within 15 minutes, later on a poor network.</p>")
+    h = ("<div class='card' id='commands'><h2>Commands</h2><p class='hint'>The unit asks for commands once an hour, after "
+         "sending its record, and in each of the next 4 slots after a command or a SEND STATUS.</p>")
     if why:
         h += f"<p class='hint' style='margin:0'><b>Not available.</b> {esc(why)}</p>"
     else:
@@ -2561,17 +2747,17 @@ def commands_card(s, rows):
     return h + "</div>"
 
 
-def commands_tab():
-    """The Commands page: one command to any number of stations, and what came back."""
+def commands_tab(pick=""):
+    """The Commands page: one command to any number of stations, changes to one station (pick: its key), and what came back."""
     with db() as con:
         stations = newest_first(con.execute("SELECT * FROM stations ORDER BY CAST(key AS INTEGER), key").fetchall())
         rows = commands_rows(con, None, 100)
     can = [s for s in stations if not command_block(s)]
     esp_old = [s for s in stations if command_block(s) and s["profile"] in ESP_TYPES and s["profile"] not in DWLR_TYPES]
     h = ["<div class='here' style='margin-bottom:16px'><h1>Commands</h1></div><div class='card'><h2>Send a command</h2>"
-         "<p class='hint'>Each unit asks for commands at every slot, after sending its record: answers normally come within 15 "
-         f"minutes, later on a poor network. A command not answered after {CMD_OFFERS} tries or 48 hours is dropped. These commands change no setting on "
-         "the unit; settings are still changed by SMS (VARSHA).</p>"]
+         "<p class='hint'>Each unit asks for commands once an hour, after sending its record, and in each of the next 4 slots after a "
+         f"command or a SEND STATUS. A command not answered after {CMD_OFFERS} tries or 48 hours is dropped. These commands change no setting on "
+         "the unit; those that do are under Change settings, one station at a time.</p>"]
     if can:
         h.append("<form method='post' action='/cmd' class='stack'><input type='hidden' name='back' value='/?tab=commands'>"
                  "<div><label class='f' for='ccmd'>1. Command</label><select id='ccmd' name='cmd'>"
@@ -2594,7 +2780,18 @@ def commands_tab():
     if esp_old:
         h.append(f"<p class='hint' style='margin:14px 0 0'>{_plural(len(esp_old), 'other AIO9 ESP32 station')} need"
                  f"{'s' if len(esp_old) == 1 else ''} firmware 7.06 first. LPC stations come later.</p>")
-    h.append(f"</div><div class='card'><h2>Latest commands</h2><p class='hint'>The last 100, newest first.</p><div id='cmdlog'>"
+    h.append("</div>")
+    if can:
+        h.append("<div class='card'><h2>Change settings</h2><p class='hint'>Stop or resume sending, servers, clock, office numbers, station ID, "
+                 "erase. One station at a time.</p><form method='get' action='/' class='row' style='margin:0'><input type='hidden' name='tab' value='commands'>"
+                 "<select name='k' aria-label='Station'>"
+                 + "".join(f"<option value='{esc(s['key'])}'{' selected' if s['key'] == pick else ''}>{esc(sid(s))} · "
+                           f"{esc(TYPES.get(s['profile'], '?').split(' · ', 1)[-1])}</option>" for s in can)
+                 + "</select><button>Open</button></form></div>")
+        one = next((s for s in can if s["key"] == pick), None)
+        if one is not None:
+            h.append(changes_card(one, f"/?tab=commands&k={pick}"))
+    h.append(f"<div class='card'><h2>Latest commands</h2><p class='hint'>The last 100, newest first.</p><div id='cmdlog'>"
              f"{commands_log(rows, True)}</div></div>")
     return "".join(h), commands_script()
 
@@ -2647,6 +2844,8 @@ def station_page(key, message=""):
 
     if s["profile"] in ESP_TYPES and s["profile"] not in DWLR_TYPES:
         h.append(commands_card(s, cmds))
+        if not command_block(s):
+            h.append(changes_card(s, f"/s?k={s['key']}"))
 
     # Health: the daily report comes with the check (LPC1768; ESP32 from firmware 6.57)
     # Health: shown for every station; an ESP32 station without a report yet says which firmware sends it
@@ -2919,7 +3118,7 @@ def office_page(tab, message="", q=None):
     if tab == "password":
         return page("Password", password_tab(), tab, message)
     if tab == "commands":
-        body, script = commands_tab()
+        body, script = commands_tab(q.get("k", ""))
         return page("Commands", body, tab, message, script)
     if tab == "home":
         return page("AIO Stations", home_tab(q.get("show", "")), tab, message)
@@ -3186,12 +3385,16 @@ class Handler(BaseHTTPRequestHandler):
         elif url.path == "/cmd":
             tab = "commands"
             message = queue_commands(f.get("cmd", ""), lists.get("stn", []))
+        elif url.path == "/cmd/change":
+            tab = "commands"
+            message = queue_change(f.get("cmd", ""), f)
         elif url.path == "/cmd/cancel":
             tab = "commands"
             if re.fullmatch(r"[0-9]{1,12}", f.get("id", "")):
                 with _db_lock, db() as con:
                     n = con.execute("UPDATE commands SET state='cancel' WHERE id=? AND state='wait'", (int(f["id"]),)).rowcount
-                message = "Command cancelled." if n else "Not cancelled: the unit has answered it already."
+                    gone = con.execute("SELECT 1 FROM commands WHERE id=? AND arg<>'' AND sent_at>0", (int(f["id"]),)).fetchone()
+                message = "Cancelled, but it was sent already: the unit may have done it." if n and gone else "Command cancelled." if n else "Not cancelled: the unit has answered it already."
         elif url.path == "/station":
             target = f.get("target", "type")
             if target in ("type", "hold") or target.isdigit():
@@ -3296,7 +3499,7 @@ class Handler(BaseHTTPRequestHandler):
                 message = "Password changed. Use the new one from now on."
         from urllib.parse import quote
         back = f.get("back", "") if isinstance(f.get("back", ""), str) else ""
-        if not re.fullmatch(r"/(\?tab=commands|\?tab=(stations|firmware|history)&type=[0-9]{1,2}|s\?k=[0-9A-Za-z]{1,12}(~[A-Z])?)", back):
+        if not re.fullmatch(r"/(\?tab=commands(&k=[0-9A-Za-z]{1,12}(~[A-Z])?)?|\?tab=(stations|firmware|history)&type=[0-9]{1,2}|s\?k=[0-9A-Za-z]{1,12}(~[A-Z])?)", back):
             back = f"/?tab={tab}"
         self.redirect(back + ("&m=" + quote(message) if message else ""))
 
