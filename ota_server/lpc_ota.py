@@ -416,6 +416,10 @@ def init_db():
         # 16 Dec 2026: office commands. poll_at: when the unit last asked for one (AIO9 7.06: every slot)
         if "poll_at" not in cols:
             con.execute("ALTER TABLE stations ADD COLUMN poll_at INTEGER DEFAULT 0")
+        # poll_ver: the firmware it named in that question. Kept apart from version (its last check), which
+        # the "Now running" history is made from
+        if "poll_ver" not in cols:
+            con.execute("ALTER TABLE stations ADD COLUMN poll_ver TEXT DEFAULT ''")
         con.execute("CREATE TABLE IF NOT EXISTS commands (id INTEGER PRIMARY KEY AUTOINCREMENT, key TEXT, cmd TEXT, at INTEGER,"
                     " sent_at INTEGER DEFAULT 0, sends INTEGER DEFAULT 0, done_at INTEGER DEFAULT 0,"
                     " state TEXT DEFAULT 'wait', reply TEXT DEFAULT '')")
@@ -924,6 +928,12 @@ def heard_at(s):
     return max(s["last_seen"] or 0, s["poll_at"] or 0)
 
 
+def cmd_version(s):
+    """The firmware the unit named last, in its check or in its question for commands. The question comes every slot,
+    the check twice a day: a unit just updated to 7.06 could not be sent a command until its next check."""
+    return s["poll_ver"] if s["poll_ver"] and (s["poll_at"] or 0) >= (s["last_seen"] or 0) else s["version"]
+
+
 def unit_cmd(q):
     stn = q.get("id", "")
     try:
@@ -935,7 +945,10 @@ def unit_cmd(q):
     now = int(time.time())
     with _db_lock, db() as con:
         key = station_key(con, stn, profile)
-        if con.execute("UPDATE stations SET poll_at=? WHERE key=?", (now, key)).rowcount == 0:
+        ver = q.get("v", "")
+        if not re.fullmatch(r"[0-9A-Za-z.\-]{1,16}", ver):
+            ver = ""
+        if con.execute("UPDATE stations SET poll_at=?, poll_ver=? WHERE key=?", (now, ver, key)).rowcount == 0:
             return "CMD NONE\n"         # not on the page yet: its first check puts it there
         if re.fullmatch(r"[0-9]{1,12}", q.get("a", "")):
             reply = {k: q[k] for k in CMD_FIELDS if k in q and HEALTH_VALUE.fullmatch(q[k])}
@@ -953,10 +966,10 @@ def command_block(s):
     """Why this station can't take office commands, or ''."""
     if s["profile"] not in ESP_TYPES or s["profile"] in DWLR_TYPES:
         return "Office commands are for AIO9 ESP32 stations for now; LPC comes later."
-    v = version_parts(s["version"])
+    v = version_parts(cmd_version(s))
     if v and v[0] == "" and v[1] >= CMD_FIRST_FIRMWARE:
         return ""
-    return f"Needs firmware 7.06 or later; this station runs {s['version'] or 'an unknown version'}."
+    return f"Needs firmware 7.06 or later; this station runs {cmd_version(s) or 'an unknown version'}."
 
 
 def queue_commands(cmd, keys):
@@ -2572,7 +2585,7 @@ def commands_tab():
             t = TYPES.get(s["profile"], "?").split(" · ", 1)[-1]
             h.append(f"<tr class='crow' data-t='{esc((sid(s) + ' ' + t).lower())}'><td><input type='checkbox' name='stn' value='{esc(s['key'])}'"
                      f" aria-label='Station {esc(sid(s))}'></td><td class='nw'><a href='/s?k={esc(s['key'])}'><b>{esc(sid(s))}</b></a></td>"
-                     f"<td class='nw'>{esc(t)}</td><td>{esc(s['version'])}</td>"
+                     f"<td class='nw'>{esc(t)}</td><td>{esc(cmd_version(s))}</td>"
                      f"<td class='seen' data-ck='{esc(s['key'])}'>{esc(when(heard_at(s)))}</td></tr>")
         h.append("</table></div></div><div class='row'><button>Send command</button></div></form>")
     else:
