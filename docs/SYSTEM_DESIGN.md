@@ -707,6 +707,15 @@ With no card and no network, the oldest records are overwritten after about 6.5 
 | Bucket rebound | | A rise within 500 ms of a counted tip is the same tip (CTRL v1.18; was counted twice) |
 | Clock set by hand (MENU > SET DATE/TIME) | Same rain day as the clock it corrects: rain total kept (`TIME SET`). Another rain day or no valid clock: total from 0 (`TIME SET, RF 0`). 7.02; before, always from 0 | |
 | Backlog record the server won't take | Any non-success answer is a strike; set aside after 3 slots, the rest keeps going (7.02; it held the whole backlog for good) | |
+| Card read error during the backlog (7.06) | `BACKLOG.DAT` is deleted only after it was read to its end with nothing left to send or retry (`storage_backlog_scan`). Before, a read or open error counted as "nothing waiting" and the file went with its unsent records | |
+| Flash queue record sent but not marked (7.06) | Backlog stops for the slot (it was picked and sent again, up to 15 times a slot); a refused one that can't be set aside stays queued | |
+| Two tasks using flash at once (7.06) | Error log and record log hold the other tasks off from "prepare" to the flash command (`fw_flash_hold`), as the update code did | |
+| SIM full of messages (7.06) | A list over the 2 KB receive buffer (about 12 adverts) is taken up to its last whole message, those deleted, the rest next time. Before, its closing OK never fitted: no SMS command was seen again until the SIM was cleared | |
+| Damaged `$G` reply (7.06) | Replies carry no check, so a stored sample is asked for until two in a row are the same (`record_settled`); if only one ever comes it is used, as before | |
+| Web page instead of the server's answer (7.06) | An operator or proxy page with "200 OK" is not a delivery unless it contains Success (`reply_is_web_page`; 761 of 761 logged KSNDMC answers do): the record stays queued | KSNDMC only. The Bihar server's answers have not been seen: a page from it still counts as delivered |
+| Long SMS in UCS2, adverts with a '#' (7.06) | A UCS2 command over 41 characters was cut and could not be read: now decoded as it is stored (`sms_copy_body`). A text with a '#' but no VARSHA and no known command is answered only to office numbers | |
+| Start-up code and code size (7.06) | `Reset_Handler` kept two constants at the end of the code block; over 4 KB away the build failed ("offset out of range"). They are now beside the loop (`cr_startup_lpc17.c`) | |
+| Damaged `$T` (rain total given back after a CTRL restart): OPEN | Never seen. No check on it; one changed digit would raise CUM_RF until 08:45. Fix: `$T<tips>,<xor>;`, which CTRL v1.18 reads as before and a later CTRL can check | Needs a CTRL release |
 | Impossible values | 15-min rain over 100 mm logged as ERROR; value sent as read (v6.9.14). No battery range check: the battery may be 12 V or 3.3-3.7 V under the new power design, so its limits come later as a per-unit setting with the low-voltage cut-off | |
 | No SIM / no network | Record saved to backlog; 1 try a slot after about an hour | |
 | Stuck job (SMS, GPS, test) | Cancelled at 8 min, restart if that fails | |
@@ -879,6 +888,8 @@ Unit 1922 (KSNDMC_TRG, Airtel IoT SIM) unless noted.
 | RTC coin cell | Can't be measured on this board; firmware can only detect a stop. ADC link proposed for the next board |
 | Old 4G registration taken in 2G-only mode | Fixed in v6.9.63 (1922, 18 Nov 11:31): "straight to 2G" set CNMP=13, then the LTE `+CEREG: 0,1` the modem booted with was taken as LTE at once; data took 17 s while the radio changed and the plan learned 4G works. In 2G-only mode CEREG is now ignored and CGREG counts only once COPS shows the modem off LTE |
 | First `AT+CGACT` wait | v6.9.63: 12 s (was 25 s). 1922, 18 Nov 09:16 on 2G: no answer in 25 s, the retry OK in under 1 s. The second try keeps 25 s. Check on the next card: how often a first try took over 12 s and still succeeded |
+| Flash, 7.06 | BIHAR 130,220 of 131,072 bytes (852 spare), KSNDMC_TRG 129,924, KSNDMC_TWS 129,888. Least task stack spare: Modem 440 B (static count) |
+| 7.06 fixes | Host-tested (`tests/backlog_test.c` 11-13, `tests/sms_list_test.c`, `tests/record_twice_test.c`) and built; not run on a unit |
 | Flash | v6.9.63 (with CTRL by OTA, after shortening 77 long log lines, about 2.1 KB): BIHAR 130,296 of 131,072 bytes (776 spare), KSNDMC_TRG 129,988, KSNDMC_TWS 129,744. About 25 KB of the image is text strings: the next room comes from there |
 
 ---

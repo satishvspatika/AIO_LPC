@@ -53,6 +53,7 @@ static bool iap_write_page(uint32_t page, const void *src)
 }
 #else
 #include "LPC17xx.h"
+#include "fw_app.h"
 
 /* LPC1768 flash map: sector 16 starts at 0x10000, then 32 KB per sector up to sector 29 */
 #define LOG_BASE        (0x00010000UL + (FIRST_SECTOR - 16) * SECTOR_SIZE)
@@ -83,7 +84,7 @@ static bool iap_prepare(uint32_t sector)
     return iap_run();
 }
 
-static bool iap_erase_sector(uint32_t index)
+static bool iap_erase_sector_now(uint32_t index)
 {
     uint32_t sector = FIRST_SECTOR + index;
     for (size_t c = 0; c < sizeof(s_cclk_khz) / sizeof(s_cclk_khz[0]); c++) {
@@ -101,11 +102,21 @@ static bool iap_erase_sector(uint32_t index)
     return false;
 }
 
+/* 7.06: no other task between "prepare" and the command. The error log (Disk task) and the record log
+ * (Main task) both do this, and a flash command of one in between undid the other's "prepare". */
+static bool iap_erase_sector(uint32_t index)
+{
+    const bool held = fw_flash_hold();
+    const bool ok = iap_erase_sector_now(index);
+    fw_flash_release(held);
+    return ok;
+}
+
 /* The flash write takes its data from main RAM: a caller's stack (in AHB SRAM) can be a source the boot
  * ROM refuses (see fw_app.c, s_iap_src) */
 static uint32_t s_page_src[PAGE_SIZE / 4];
 
-static bool iap_write_page(uint32_t page, const void *src)
+static bool iap_write_page_now(uint32_t page, const void *src)
 {
     memcpy(s_page_src, src, PAGE_SIZE);
     src = s_page_src;
@@ -124,6 +135,14 @@ static bool iap_write_page(uint32_t page, const void *src)
         }
     }
     return false;
+}
+
+static bool iap_write_page(uint32_t page, const void *src)
+{
+    const bool held = fw_flash_hold();
+    const bool ok = iap_write_page_now(page, src);
+    fw_flash_release(held);
+    return ok;
 }
 #endif
 
@@ -383,8 +402,7 @@ bool flash_log_note_rejected(uint32_t record_seq, int strikes_allowed)
         }
     }
     if (strikes >= strikes_allowed) {
-        flash_log_mark_sent(record_seq);
-        return true;
+        return flash_log_mark_sent(record_seq);     /* 7.06: not marked: still queued, tried next slot */
     }
     write_page(TYPE_STRIKE, (int32_t)record_seq, NULL, NULL);
     return false;

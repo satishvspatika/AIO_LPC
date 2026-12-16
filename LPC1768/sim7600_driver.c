@@ -1836,6 +1836,18 @@ bool sim7600_post_unanswered(void)
     return s_post_unanswered;
 }
 
+/* WEB_PAGE_BEGIN */
+/* 7.06: a web page where the server's short answer should be (the operator's "recharge your SIM", a
+ * proxy's own page): "200 OK", but the record did not arrive. KSNDMC only: every answer seen
+ * from it says Success (761 of 761 in unit 1922's logs), so a page counts as delivered only with that
+ * word. The Bihar server's answers have not been seen: a page from it still counts as delivered. */
+static bool reply_is_web_page(const char *r, const char *host)
+{
+    return strstr(host, "ksndmc.net") && (strstr(r, "<html") || strstr(r, "<HTML") || strstr(r, "<!")) &&
+           !strstr(r, "Success") && !strstr(r, "SUCCESS");
+}
+/* WEB_PAGE_END */
+
 static bool __attribute__((noinline)) http_post_tcp(const http_endpoint_t *endpoint, const char *host, const char *payload, char *date_hdr_out, size_t date_hdr_size, bool *got_reply)
 {
     char log_msg[128];
@@ -1994,6 +2006,8 @@ static bool __attribute__((noinline)) http_post_tcp(const http_endpoint_t *endpo
             s_post_rejected = true;
             storage_log_debug("HTTP", "Server REJECTED the record");
             sync_clock_from_server(s_http_capture, true);
+        } else if (reply_is_web_page(s_http_capture, endpoint->domain)) {
+            storage_log_debug("ERROR", "Web page instead of the server's answer: not delivered");
         } else if (strstr(s_http_capture, "200 OK") ||
             strstr(s_http_capture, "Success") ||
             strstr(s_http_capture, "SUCCESS") ||
@@ -2137,6 +2151,8 @@ static bool __attribute__((noinline)) http_post_modem_stack(const http_endpoint_
         s_post_rejected = true;
             storage_log_debug("HTTP", "Server REJECTED the record");
         sync_clock_after_modem_http(true);
+    } else if (reply_is_web_page(s_http_capture, endpoint->domain)) {
+        storage_log_debug("ERROR", "Web page instead of the server's answer: not delivered");
     } else {
         success = true;
         storage_log_debug("HTTP", "HTTP POST Verified OK through modem HTTP commands");
@@ -3523,11 +3539,7 @@ static int split_inbox(const char *list)
             break;      /* Cut short: not taken */
         }
         size_t len = (size_t)(stop - body);
-        if (len >= sizeof(m->body)) {
-            len = sizeof(m->body) - 1;
-        }
-        memcpy(m->body, body, len);
-        m->body[len] = '\0';
+        sms_copy_body(m->body, sizeof(m->body), body, len);     /* 7.06: a long UCS2 one decoded, not cut */
         n++;
         p = next;
     }
@@ -3591,6 +3603,12 @@ static void sms_run(sms_in_t *m, const telemetry_data_t *telemetry)
     char *out = s_sms_reply;
     const size_t osz = sizeof(s_sms_reply);
     flash_nvram_get_remote(&r);
+
+    /* 7.06: an advert or private message with a '#' in it got "UNKNOWN COMMAND" as an answer. Office
+     * numbers, and anyone who wrote VARSHA, still get it. */
+    if (cmd == SMS_CMD_UNKNOWN && !sms_has_keyword(m->body) && !sender_is_office(m->from, &r)) {
+        return;
+    }
 
     if (sms_cmd_needs_office(cmd) && !sender_is_office(m->from, &r)) {
         snprintf(out, osz, "STN %s: NOT ALLOWED from %s (office numbers only)", stn, from10);
@@ -3812,6 +3830,14 @@ static bool list_sms(char *cap, size_t cap_size)
     send_raw("AT+CMGL=\"ALL\"\r\n");
     bool listed = wait_response("\r\nOK\r\n", 3000, cap, cap_size);
     s_list_wait = false;
+    /* 7.06: a list longer than the 2 KB receive buffer (about 12 messages: operator adverts) never
+     * showed its closing OK, so nothing was read or deleted and no command was seen again. Its start
+     * is in s_rx_temp: split_inbox() takes only whole messages, they are deleted, the rest next time. */
+    if (!listed && !cap[0] && strstr(s_rx_temp, "+CMGL: ")) {
+        strncpy(cap, s_rx_temp, cap_size - 1);
+        cap[cap_size - 1] = '\0';
+        listed = true;
+    }
     return listed;
 }
 

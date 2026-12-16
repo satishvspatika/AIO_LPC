@@ -62,6 +62,27 @@ The health app (port 80, 8000) and the BIH dashboard (port 5001) are separate an
 
 A station that went back to its old firmware is not offered the same build again: upload a new one.
 
+## Commands (16 Dec 2026)
+
+The unit's GET_ commands from the office page instead of SMS: **Commands** (top right) sends one to any number of
+stations; a station's page has the same buttons and its own list. AIO9 ESP32 firmware 7.06 on; LPC later.
+
+| Button | Command | Answer |
+|---|---|---|
+| Get status | STATUS | fault codes, battery, solar, signal, records waiting, SD card, sensors, last record, clock |
+| Get location | GPS | a fresh location, or the saved one (said so) |
+| Get settings | CONFIG | servers, sending mode, count of SMS office numbers, build |
+| Check for update now | UPDATE | the unit makes its update check in that slot, not at its next twice-a-day check |
+
+The unit asks `GET /lpc/cmd?id=&p=&v=` once a slot after its record and gets `CMD NONE` or `CMD <n> <NAME>`; it answers with
+`&a=<n>&r=OK&<field>=<value>...` on its next request, which may bring the next command (4 a slot). A command is given
+again until answered, cancelled, given 8 times or 48 hours old; the last 50 of each station are kept. After 4 unanswered questions
+in a row (a SIM that blocks this server, no network) a unit stops asking until its twice-a-day check or a SEND STATUS gets
+through; it doesn't ask either while its GPRS battery is known to be below 3.7 V. The command waits meanwhile. **Last contact** counts these questions too.
+
+No command here changes a unit's settings: the link is plain HTTP and a unit can't tell who is answering. SET_ commands,
+STOP/RESUME and ERASE_DATA stay with SMS until commands are signed.
+
 ## DWLR stations
 
 DWLR (radar water-level) units are ESP32 stations too, from firmware DWLR-D15-S.13 (`DWLR/ota_esp.ino`):

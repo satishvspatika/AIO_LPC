@@ -1,6 +1,7 @@
 #include "errlog.h"
 #include "storage_log.h"
 #include "user_config.h"
+#include "fw_app.h"
 #include "LPC17xx.h"
 #include "FreeRTOS.h"
 #include "task.h"
@@ -55,7 +56,7 @@ static bool iap_prepare(uint32_t sector)
     return iap_run();
 }
 
-static bool iap_erase(uint32_t sector)
+static bool iap_erase_now(uint32_t sector)
 {
     for (size_t c = 0; c < sizeof(s_cclk_khz) / sizeof(s_cclk_khz[0]); c++) {
         if (!iap_prepare(sector)) {
@@ -72,10 +73,20 @@ static bool iap_erase(uint32_t sector)
     return false;
 }
 
+/* 7.06: no other task between "prepare" and the command. The error log (Disk task) and the record log
+ * (Main task) both do this, and a flash command of one in between undid the other's "prepare". */
+static bool iap_erase(uint32_t sector)
+{
+    const bool held = fw_flash_hold();
+    const bool ok = iap_erase_now(sector);
+    fw_flash_release(held);
+    return ok;
+}
+
 /* From main RAM: a caller's stack (in AHB SRAM) can be a source the boot ROM refuses (fw_app.c) */
 static uint32_t s_page_src[PAGE_SIZE / 4];
 
-static bool iap_write(uint32_t page, const void *src)
+static bool iap_write_now(uint32_t page, const void *src)
 {
     memcpy(s_page_src, src, PAGE_SIZE);
     src = s_page_src;
@@ -94,6 +105,14 @@ static bool iap_write(uint32_t page, const void *src)
         }
     }
     return false;
+}
+
+static bool iap_write(uint32_t page, const void *src)
+{
+    const bool held = fw_flash_hold();
+    const bool ok = iap_write_now(page, src);
+    fw_flash_release(held);
+    return ok;
 }
 
 static const errlog_page_t *page_at(uint32_t page)

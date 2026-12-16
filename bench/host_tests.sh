@@ -45,3 +45,11 @@ cc $F -I$O -o $O/rdt $R/LPC845/tests/rain_debounce_test.c && $O/rdt | tail -1
     sed -n "/^${fn}(/,/^}/p" $R/LPC1768/intermcu_protocol.c; done; } > $O/ts_funcs.inc
 sed -n '/RAIN_KEEP_RULE_BEGIN/,/RAIN_KEEP_RULE_END/p' $R/LPC1768/ui_display.c > $O/keep_rule.inc
 cc $F -Wno-unused-function -I$O -o $O/tsr $R/LPC1768/tests/time_set_rain_test.c && $O/tsr | tail -1
+# 7.06: an SMS list longer than the modem receive buffer (a SIM full of adverts)
+{ sed -n '/^static void rx_settle_and_snapshot/,/^}/p;/^static bool wait_response(.*size_t capture_size)$/,/^}/p' $R/LPC1768/sim7600_driver.c
+  sed -n '/^static int split_inbox/,/^}/p;/^static bool list_sms/,/^}/p' $R/LPC1768/sim7600_driver.c; } > $O/sms_list.inc
+cc $F -I$O -I$R/LPC1768 -o $O/slt $R/LPC1768/tests/sms_list_test.c $R/LPC1768/sms_cmd.c && $O/slt | tail -1
+# 7.06: a stored sample asked for twice, and a web page that is not a delivery
+sed -n '/RECORD_TWICE_BEGIN/,/RECORD_TWICE_END/p' $R/LPC1768/intermcu_protocol.c > $O/record_twice.inc
+sed -n '/WEB_PAGE_BEGIN/,/WEB_PAGE_END/p' $R/LPC1768/sim7600_driver.c > $O/web_page.inc
+cc $F -I$O -o $O/rtw $R/LPC1768/tests/record_twice_test.c && $O/rtw | tail -1

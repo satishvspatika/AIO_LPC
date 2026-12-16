@@ -545,3 +545,33 @@ bool sms_parse_ota_server(const char *arg, char *host, size_t host_size, uint16_
     *port = (uint16_t)p;
     return true;
 }
+
+void sms_copy_body(char *out, size_t size, const char *src, size_t len)
+{
+    if (len >= size) {
+        size_t n = 0;
+        while (n < len && hexval(src[n]) >= 0) {
+            n++;
+        }
+        bool ucs2 = n >= 8 && (n % 4) == 0 && (n == len || is_space(src[n]));
+        for (size_t i = 0; ucs2 && i < n; i += 4) {
+            ucs2 = src[i] == '0' && src[i + 1] == '0' && hexval(src[i + 2]) <= 7;
+        }
+        if (ucs2) {
+            size_t o = 0;
+            for (size_t i = 0; i < n && o < size - 1; i += 4) {
+                out[o++] = (char)(hexval(src[i + 2]) * 16 + hexval(src[i + 3]));
+            }
+            out[o] = '\0';
+            return;
+        }
+        len = size - 1;
+    }
+    memcpy(out, src, len);
+    out[len] = '\0';
+}
+
+bool sms_has_keyword(const char *body)
+{
+    return find_nocase(body, "VARSHA") != NULL;
+}

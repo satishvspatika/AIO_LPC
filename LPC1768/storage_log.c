@@ -677,30 +677,43 @@ bool storage_backlog_save(const char *slot_time, const char *payload)
     return ok;
 }
 
-uint32_t storage_backlog_get_pending_count(void)
+/* One pass over BACKLOG.DAT: records to send, and (aside) whether any is set aside for its retries.
+ * Returns false if the card could not be read to the end of the file: the count is then only what was
+ * seen before the fault, so 0 does not mean "nothing left" (7.06: it did, and BACKLOG.DAT was deleted
+ * with unsent records behind the bad read). No file at all is a good answer: nothing waiting. */
+bool storage_backlog_scan(uint32_t *out_count, bool *out_aside)
 {
+    uint32_t count = 0;
+    bool aside = false;
+
     fs_lock();
     if (!s_fs_mounted) {
         f_mount(0, &s_fatfs);
         s_fs_mounted = true;
     }
-
-    if (f_open(&s_backlog_file, BACKLOG_FILENAME, FA_OPEN_EXISTING | FA_READ) != FR_OK) {
-        fs_unlock();
-        return 0;
-    }
-
-    uint32_t count = 0;
-    storage_backlog_entry_t entry;
-    UINT br;
-
-    while (f_read(&s_backlog_file, &entry, sizeof(entry), &br) == FR_OK && br == sizeof(entry)) {
-        if (entry.sent == 0) {
-            count++;
+    FRESULT r = f_open(&s_backlog_file, BACKLOG_FILENAME, FA_OPEN_EXISTING | FA_READ);
+    bool clean = (r == FR_NO_FILE);
+    if (r == FR_OK) {
+        storage_backlog_entry_t entry;
+        UINT br;
+        while ((r = f_read(&s_backlog_file, &entry, sizeof(entry), &br)) == FR_OK && br == sizeof(entry)) {
+            count += (entry.sent == 0);
+            aside = aside || (entry.sent == 2);
         }
+        clean = (r == FR_OK);
+        f_close(&s_backlog_file);
     }
-    f_close(&s_backlog_file);
     fs_unlock();
+    *out_count = count;
+    *out_aside = aside;
+    return clean;
+}
+
+uint32_t storage_backlog_get_pending_count(void)
+{
+    uint32_t count;
+    bool aside;
+    storage_backlog_scan(&count, &aside);
     return count;
 }
 
@@ -943,26 +956,12 @@ bool storage_backlog_note_set_aside_refused(uint32_t entry_offset, int strikes_a
     return false;
 }
 
-/* Set-aside entries still to be retried keep BACKLOG.DAT */
-static bool backlog_has_set_aside(void)
-{
-    bool found = false;
-    fs_lock();
-    if (f_open(&s_backlog_file, BACKLOG_FILENAME, FA_OPEN_EXISTING | FA_READ) == FR_OK) {
-        storage_backlog_entry_t entry;
-        UINT br;
-        while (!found && f_read(&s_backlog_file, &entry, sizeof(entry), &br) == FR_OK && br == sizeof(entry)) {
-            found = (entry.sent == 2);
-        }
-        f_close(&s_backlog_file);
-    }
-    fs_unlock();
-    return found;
-}
-
+/* BACKLOG.DAT goes only when it was read to its end and holds nothing to send or to retry */
 void storage_backlog_cleanup_if_all_sent(void)
 {
-    if (storage_backlog_get_pending_count() == 0 && !backlog_has_set_aside()) {
+    uint32_t count;
+    bool aside;
+    if (storage_backlog_scan(&count, &aside) && count == 0 && !aside) {
         fs_lock();
         f_unlink(BACKLOG_FILENAME);
         fs_unlock();

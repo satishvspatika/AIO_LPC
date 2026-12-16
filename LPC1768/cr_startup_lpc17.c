@@ -224,7 +224,12 @@ void Reset_Handler(void)
           "        cmp     r0, r1\n"
           "        it      lt\n"
           "        strlt   r2, [r0], #4\n"
-          "        blt     zero_loop");
+          "        blt     zero_loop\n"
+		/* 7.06: _bss and _ebss kept here, jumped over. Without this they went to the end of the code
+		 * block, and the build failed once that was over 4 KB away ("offset out of range") */
+		"        b       zero_done\n"
+		"        .ltorg\n"
+		"zero_done:");
 
 #ifdef __USE_CMSIS
 	SystemInit();

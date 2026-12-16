@@ -1084,7 +1084,12 @@ static slot_result_t execute_slot_transmission(telemetry_data_t *telem, int *out
 
                 if (post_backlog_record(endpoint, payload, good_route, budget_end)) {
                     storage_log_debug("BACKLOG", "Flash backlog record delivered OK");
-                    flash_log_mark_sent(flash_seq);
+                    if (!flash_log_mark_sent(flash_seq)) {
+                        /* 7.06: unmarked, it was picked and sent again at once, up to 15 times a slot */
+                        storage_log_debug("ERROR", "Flash backlog mark-sent failed: backlog stopped");
+                        bk_failed = true;
+                        break;
+                    }
                     ui_dec_backlog_count();
                     backlogs_sent++;
                 } else if (sim7600_post_rejected() || sim7600_post_answered()) {   /* 7.02: as above */
@@ -1103,9 +1108,13 @@ static slot_result_t execute_slot_transmission(telemetry_data_t *telem, int *out
             }
 
             /* All delivered: a card lost from now on has nothing to take with it */
-            if (!bk_failed && SLOT_BUDGET_LEFT() && flash_log_outage_unsettled() && storage_sd_is_ok() &&
-                storage_backlog_get_pending_count() == 0) {
-                flash_log_note_drained();
+            if (!bk_failed && SLOT_BUDGET_LEFT() && flash_log_outage_unsettled() && storage_sd_is_ok()) {
+                uint32_t left;
+                bool aside;
+                /* 7.06: only from a card read to the end; a read fault is not an empty queue */
+                if (storage_backlog_scan(&left, &aside) && left == 0) {
+                    flash_log_note_drained();
+                }
             }
         } else {
             storage_log_debug("HTTP", "Not delivered: saving slot as pending backlog.");

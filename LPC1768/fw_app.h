@@ -58,4 +58,9 @@ bool fw_app_trial_unconfirmed(void);
  * Staged in fw_app.c's own main-RAM buffer, so callers need no page buffer of their own. */
 bool fw_hal_program_page(uint32_t addr, const void *src, uint32_t len);
 
+/* Other tasks held off around a flash "prepare" and its command (nothing before the scheduler runs).
+ * Give the first one's result to the second. */
+bool fw_flash_hold(void);
+void fw_flash_release(bool held);
+
 #endif /* FW_APP_H */

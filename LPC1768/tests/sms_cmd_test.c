@@ -188,6 +188,25 @@ int main(void)
     T(sms_seen_repeat(&seen, "9899999999", "26/11/14,11:00:00+22", "A", &ch));    /* The newest, kept */
     T(!sms_seen_repeat(&seen, "9800000000", "26/11/14,10:10:00+22", "A", &ch));   /* Oldest, made room: runs again */
 
+    /* v7.06: a UCS2 message longer than the store is decoded on the way in, not cut */
+    {
+        const char *long_cmd = "VARSHA SET_SERVER_2 host=rtdas1.example.net;port=80;path=/a";
+        char hex[400] = "", out[168], small[20];
+        size_t o = 0;
+        for (const char *p = long_cmd; *p; p++) o += (size_t)snprintf(hex + o, sizeof(hex) - o, "%04X", (unsigned)*p);
+        T(o > sizeof(out));
+        snprintf(hex + o, sizeof(hex) - o, "\r\n\r\n");
+        sms_copy_body(out, sizeof(out), hex, strlen(hex));
+        T(strcmp(out, long_cmd) == 0);
+        sms_copy_body(small, sizeof(small), hex, strlen(hex));      /* Never past the end */
+        T(strlen(small) == sizeof(small) - 1 && strncmp(small, long_cmd, sizeof(small) - 1) == 0);
+        sms_copy_body(out, sizeof(out), "VARSHA STOP\r\n", 13);      /* Fits: as it came */
+        T(strcmp(out, "VARSHA STOP\r\n") == 0);
+        sms_copy_body(small, sizeof(small), "plain text longer than that", 27);
+        T(strcmp(small, "plain text longer t") == 0);
+        T(sms_has_keyword("hi varsha GET_X") && !sms_has_keyword("Win big! Use code #DIWALI"));
+    }
+
     printf(s_fail ? "FAILED: %d\n" : "ALL PASS\n", s_fail);
     return s_fail != 0;
 }

@@ -88,7 +88,7 @@ static bool iap_prepare(uint32_t sector)
  * the other tasks held off (once the scheduler runs; before it, at boot, there is only one), so a task
  * switch between filling s_iap_src and the write can never put another task's data into flash. Interrupts
  * stay as they were (the ROM call itself runs with them off). */
-static bool flash_hold(void)
+bool fw_flash_hold(void)
 {
     if (xTaskGetSchedulerState() != taskSCHEDULER_RUNNING) {
         return false;
@@ -97,7 +97,7 @@ static bool flash_hold(void)
     return true;
 }
 
-static void flash_release(bool held)
+void fw_flash_release(bool held)
 {
     if (held) {
         (void)xTaskResumeAll();
@@ -106,7 +106,7 @@ static void flash_release(bool held)
 
 bool fw_hal_erase(uint32_t sector)
 {
-    const bool held = flash_hold();
+    const bool held = fw_flash_hold();
     bool ok = false;
     for (unsigned c = 0; c < sizeof(s_cclk_khz) / sizeof(s_cclk_khz[0]) && !ok; c++) {
         if (!iap_prepare(sector)) {
@@ -118,7 +118,7 @@ bool fw_hal_erase(uint32_t sector)
         s_cmd[3] = s_cclk_khz[c];
         ok = iap_run();
     }
-    flash_release(held);
+    fw_flash_release(held);
     return ok;
 }
 
@@ -145,10 +145,10 @@ bool fw_hal_program(uint32_t addr, const void *src, uint32_t len)
     if (len > sizeof(s_iap_src)) {
         return false;
     }
-    const bool held = flash_hold();
+    const bool held = fw_flash_hold();
     memcpy(s_iap_src, src, len);
     const bool ok = program_staged(addr, len);
-    flash_release(held);
+    fw_flash_release(held);
     return ok;
 }
 
@@ -157,11 +157,11 @@ bool fw_hal_program_page(uint32_t addr, const void *src, uint32_t len)
     if (len > sizeof(s_iap_src)) {
         return false;
     }
-    const bool held = flash_hold();
+    const bool held = fw_flash_hold();
     memset(s_iap_src, 0xFF, sizeof(s_iap_src));
     memcpy(s_iap_src, src, len);
     const bool ok = program_staged(addr, sizeof(s_iap_src));
-    flash_release(held);
+    fw_flash_release(held);
     return ok;
 }
 

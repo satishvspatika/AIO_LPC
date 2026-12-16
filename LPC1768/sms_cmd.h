@@ -70,6 +70,12 @@ bool sms_age_minutes(const char *sms_ts, const char *now14, long *out_minutes);
  * plain text when every character is plain ASCII; anything else is left as it is. True if decoded. */
 bool sms_decode_ucs2(char *body);
 
+/* v7.06: a message's text into out. One in UCS2 (hex, up to 280 characters) that does not fit is decoded
+ * on the way: cut short it could not be decoded and the command was dropped. */
+void sms_copy_body(char *out, size_t size, const char *src, size_t len);
+/* v7.06: the text has the word VARSHA (not just a '#', as an advert may) */
+bool sms_has_keyword(const char *body);
+
 /* ---- Messages the network delivers twice (v6.9.55) ----
  * An SMS centre that gets no delivery acknowledgement sends the same message again later, with the
  * same centre time stamp (Airtel, 001903, 14 Nov: three commands answered twice, up to 66 min apart).

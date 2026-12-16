@@ -20,6 +20,7 @@ typedef unsigned int UINT;
 typedef uint8_t BYTE;
 typedef int FRESULT;
 #define FR_OK 0
+#define FR_DISK_ERR 1
 #define FR_NO_FILE 4
 #define FA_READ 0x01
 #define FA_WRITE 0x02
@@ -45,6 +46,8 @@ static uint8_t s_card[4 * 1024 * 1024];
 static DWORD s_card_size = 0;
 static bool s_card_exists = false;
 static unsigned long s_bytes_read = 0;
+static bool s_open_fails = false;          /* the card does not answer an open */
+static DWORD s_bad_from = 0xFFFFFFFFu;      /* reads from here on fail */
 static FATFS s_fatfs;
 static bool s_fs_mounted = true;
 static FIL s_backlog_file;
@@ -54,6 +57,7 @@ static FRESULT f_mount(BYTE v, FATFS *f) { (void)v; (void)f; return FR_OK; }
 static FRESULT f_open(FIL *f, const char *name, BYTE mode)
 {
     (void)name;
+    if (s_open_fails) return FR_DISK_ERR;
     if (!s_card_exists) {
         if (!(mode & FA_OPEN_ALWAYS)) return FR_NO_FILE;
         s_card_exists = true;
@@ -64,6 +68,7 @@ static FRESULT f_open(FIL *f, const char *name, BYTE mode)
 }
 static FRESULT f_read(FIL *f, void *buf, UINT n, UINT *br)
 {
+    if (f->fptr + n > s_bad_from) { *br = 0; return FR_DISK_ERR; }
     UINT k = (f->fptr + n <= s_card_size) ? n : (s_card_size > f->fptr ? s_card_size - f->fptr : 0);
     memcpy(buf, s_card + f->fptr, k); f->fptr += k; *br = k; s_bytes_read += k;
     return FR_OK;
@@ -158,6 +163,7 @@ static void check(const char *what, long got, long want)
 }
 static void reset(void)
 {
+    s_open_fails = false; s_bad_from = 0xFFFFFFFFu;
     s_card_exists = false; s_card_size = 0; s_count = 0; s_rejected_file = 0; s_bytes_read = 0;
     s_retry_delivered_notes = 0; s_final_notes = 0;
     memset(s_beh, 'O', sizeof s_beh); memset(s_seen_first, 0, sizeof s_seen_first);
@@ -273,6 +279,31 @@ int main(void)
     run_slot_at(38);
     check("  next day 09:30 refused: final", s_final_notes, 1);
     check("  never delivered, nothing lost from the card's DATA", s_delivered[1], 0);
+
+    /* 11 (7.06): the card fails to read part way: what is behind the fault must not be thrown away */
+    reset(); queue(1, 10);
+    s_bad_from = 3 * STORAGE_BACKLOG_ENTRY_SIZE;    /* #4 onwards unreadable this slot */
+    run_slot();
+    check("card read fault at #4: #1-3 sent", delivered(1, 10), 3);
+    check("  BACKLOG.DAT kept", s_card_exists, 1);
+    s_bad_from = 0xFFFFFFFFu;
+    run_slot();
+    check("  card readable again: all 10 sent", delivered(1, 10), 10);
+    check("  none sent twice", dup_sends(1, 10), 0);
+    check("  BACKLOG.DAT removed then", s_card_exists, 0);
+
+    /* 12 (7.06): the file can't even be opened in one slot */
+    reset(); queue(1, 5);
+    s_open_fails = true; run_slot();
+    check("file would not open: BACKLOG.DAT kept", s_card_exists, 1);
+    s_open_fails = false; run_slot();
+    check("  all 5 sent next slot", delivered(1, 5), 5);
+
+    /* 13 (7.06): a read fault may not hide a set-aside record either */
+    reset(); queue(1, 1); s_beh[1] = 'E';
+    run_slot(); run_slot(); run_slot();
+    s_bad_from = 0; run_slot();
+    check("read fault with only a set-aside record: BACKLOG.DAT kept", s_card_exists, 1);
 #endif
 
     printf("%s (%d failed)\n", s_fails ? "FAILED" : "ALL PASSED", s_fails);

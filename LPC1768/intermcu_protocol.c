@@ -339,10 +339,56 @@ static volatile int s_record_state = 0; /* 0 waiting, 1 found, -1 not held */
 static char s_record_wanted[16];
 static int s_record_fields[8];
 
+/* RECORD_TWICE_BEGIN */
+/* 7.06: $G replies carry no check, so one damaged digit could put rain that never fell in a filled
+ * row. The sample is asked for until two replies in a row are the same (normally the second). */
+#define RECORD_ASK_AGAIN_POLLS  25      /* The callers poll every 20 ms, for 3 s */
+#define RECORD_SETTLE_POLLS     75      /* Only one reply came: used as it is, as before 7.06 */
+static int s_record_first[8];
+static bool s_record_have;
+static uint8_t s_record_polls;
+
+static void record_ask_again(void)
+{
+    s_record_state = 0;
+    hal_power_request_record(s_record_wanted);
+}
+
+/* 1: s_record_fields can be used, 0: wait, -1: the CTRL holds no such sample */
+static int record_settled(void)
+{
+    if (s_record_state == 1) {
+        if (s_record_have && memcmp(s_record_first, s_record_fields, sizeof(s_record_first)) == 0) {
+            return 1;
+        }
+        memcpy(s_record_first, s_record_fields, sizeof(s_record_first));
+        s_record_have = true;
+        s_record_polls = 0;
+        record_ask_again();
+        return 0;
+    }
+    if (!s_record_have) {
+        return s_record_state;
+    }
+    s_record_polls++;
+    if (s_record_polls >= RECORD_SETTLE_POLLS) {
+        memcpy(s_record_fields, s_record_first, sizeof(s_record_fields));
+        s_record_state = 1;
+        return 1;
+    }
+    if (s_record_state != 0 || s_record_polls % RECORD_ASK_AGAIN_POLLS == 0) {
+        record_ask_again();
+    }
+    return 0;
+}
+/* RECORD_TWICE_END */
+
 void intermcu_request_record(const char *timestamp14)
 {
     strncpy(s_record_wanted, timestamp14, sizeof(s_record_wanted) - 1);
     s_record_wanted[sizeof(s_record_wanted) - 1] = '\0';
+    s_record_have = false;
+    s_record_polls = 0;
     s_record_state = 0;
     hal_power_request_record(timestamp14);
 }
@@ -355,8 +401,9 @@ static float battery_adc_to_volts(int raw)
 
 int intermcu_poll_record(telemetry_data_t *out_record)
 {
-    if (s_record_state != 1) {
-        return s_record_state;
+    int settled = record_settled();
+    if (settled != 1) {
+        return settled;
     }
 
     strncpy(out_record->slot_time, s_record_wanted, sizeof(out_record->slot_time) - 1);
