@@ -102,7 +102,6 @@ static void hal_power_heartbeat(void) {}
 static portTickType s_now = 0;
 static portTickType xTaskGetTickCount(void) { return s_now; }
 static void vTaskDelay(portTickType t) { s_now += t; }
-static bool tws_payload_th_missing(const char *p) { (void)p; return false; }
 static int32_t s_archive_slot_id = 0;     /* the slot being run; slot of the day = id % 96 */
 static int slot_of_day(int32_t id) { return (int)(id % 96); }
 #include "bk_defs.inc"                     /* main.c SET_ASIDE_RETRIES, SET_ASIDE_RETRY_SLOT */

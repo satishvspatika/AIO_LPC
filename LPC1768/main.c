@@ -423,35 +423,14 @@ static void sync_flash_records_to_sd(void)
 }
 
 #if (UNIT_CFG == KSNDMC_TWS)
-/* Temperature or humidity at exactly 0 is a missing reading, never a real one here (user, 2026-11-13) */
+/* Temperature or humidity at exactly 0 is a missing reading, never a real one here. The record is sent
+ * all the same, with the 0 in it (user, 2026-12-16: a missing sensor must not stop the station's data;
+ * from v6.9.38 to 7.05 such a slot was skipped, and 001824 sent nothing for 8 days). As the ESP32 does. */
 static bool tws_th_missing(const telemetry_data_t *telem)
 {
     return telem->temp_c == 0.0f || telem->humidity_pct == 0.0f;
 }
 
-/* The same rule on a payload already made ("...&temp=000.0&humid=036.7&..."): a value of only zeros,
- * point and sign. For backlog records stored by older firmware. */
-static bool payload_value_zero(const char *payload, const char *key)
-{
-    const char *v = strstr(payload, key);
-    if (!v) {
-        return false;
-    }
-    v += strlen(key);
-    bool digit = false;
-    for (; *v != '\0' && *v != '&'; v++) {
-        if (*v >= '1' && *v <= '9') {
-            return false;
-        }
-        digit |= (*v == '0');
-    }
-    return digit;
-}
-
-static bool tws_payload_th_missing(const char *payload)
-{
-    return payload_value_zero(payload, "&temp=") || payload_value_zero(payload, "&humid=");
-}
 #endif
 
 /* Keeps the record: flash always, and the SD card when there is one. payload must hold 512 bytes. */
@@ -869,15 +848,6 @@ static slot_result_t execute_slot_transmission(telemetry_data_t *telem, int *out
 
         /* ESP32 flow: the record is on the card before any attempt to send it */
         archive_slot(telem, status.csq_dbm, payload);
-#if (UNIT_CFG == KSNDMC_TWS)
-        /* A slot run again sends its stored copy: one stored by older firmware may hold the zeros */
-        if (tws_payload_th_missing(payload)) {
-            storage_log_debug("ERROR", "Stored copy temp/hum 0: not sent");
-            *out_reason = "NO_TEMP_HUMID";
-            sim7600_release();
-            return SLOT_LOST;
-        }
-#endif
 
         const http_endpoint_t *endpoint = slot_endpoint();
         /* Kept for server 2 (mode 2): this buffer carries the backlog records later */
@@ -976,18 +946,6 @@ static slot_result_t execute_slot_transmission(telemetry_data_t *telem, int *out
                 snprintf(bk_msg, sizeof(bk_msg), "Sending Backlog #%d (offset %u)...", backlogs_sent + 1, (unsigned int)bk_offset);
                 storage_log_debug("BACKLOG", bk_msg);
                 hal_power_heartbeat();
-#if (UNIT_CFG == KSNDMC_TWS)
-                if (tws_payload_th_missing(payload)) {
-                    storage_append_stamped(REJECTED_FILENAME, payload);
-                    if (!storage_backlog_mark_sent(bk_offset)) {
-                        storage_log_debug("ERROR", "Backlog mark-sent failed: backlog stopped");
-                        bk_failed = true;
-                        break;
-                    }
-                    storage_log_debug("ERROR", "Backlog temp/hum 0: moved to " REJECTED_FILENAME);
-                    continue;
-                }
-#endif
 
                 /* Carrier NAT needs this gap after a socket closes before opening the next */
                 vTaskDelay(3000 / portTICK_RATE_MS);
@@ -1068,18 +1026,6 @@ static slot_result_t execute_slot_transmission(telemetry_data_t *telem, int *out
             uint32_t flash_seq = 0;
             while (!bk_failed && backlogs_sent < 15 && SLOT_BUDGET_LEFT() && flash_log_next_pending(&flash_seq, payload, 384)) {
                 hal_power_heartbeat();
-#if (UNIT_CFG == KSNDMC_TWS)
-                if (tws_payload_th_missing(payload)) {
-                    if (!flash_log_mark_sent(flash_seq)) {
-                        bk_failed = true;   /* Or it would be picked again at once */
-                        break;
-                    }
-                    ui_dec_backlog_count();
-                    storage_append_stamped(REJECTED_FILENAME, payload);
-                    storage_log_debug("ERROR", "Flash backlog temp/hum 0: set aside");
-                    continue;
-                }
-#endif
                 vTaskDelay(3000 / portTICK_RATE_MS);
 
                 if (post_backlog_record(endpoint, payload, good_route, budget_end)) {
@@ -1433,13 +1379,6 @@ static void __attribute__((noinline)) fill_missed_slots(const telemetry_data_t *
         }
 
 #if (UNIT_CFG == KSNDMC_TWS)
-        if (state == 1 && tws_th_missing(&s_gap_record)) {
-            /* Measured, but temperature or humidity 0: never sent (user, 2026-11-13) */
-            snprintf(s_slot_line, sizeof(s_slot_line), "Sample %.14s temp/hum 0: not sent", request);
-            storage_log_debug("GAP", s_slot_line);
-            not_held++;
-            continue;
-        }
         if (state == 1) {
             limit_wind_speed(&s_gap_record);
         }
@@ -1722,7 +1661,7 @@ static void __attribute__((noinline)) note_values_out_of_range(const telemetry_d
     }
 #else
     if (tws_th_missing(telem)) {
-        storage_log_debug("ERROR", "No temp/humidity: slot not sent, check sensor");
+        storage_log_debug("ERROR", "No temp/humidity: sent as 0, check sensor");
     }
 #endif
 }
@@ -1788,8 +1727,8 @@ static void note_ctrl_clock(void)
                                        : "CTRL RTC stopped: soft clock (~1%), repair RTC");
 }
 
-/* A slot that sends nothing (CTRL silent, or TWS with no temperature/humidity) still listens for SMS
- * on listening slots: a unit with a broken sensor is just the one the office must reach (VARSHA STOP).
+/* A slot that sends nothing (CTRL silent, or sending stopped) still listens for SMS on listening
+ * slots: a unit with a fault is just the one the office must reach.
  * The modem is switched off with everything else when the slot ends. */
 static void __attribute__((noinline)) sms_only_session(const telemetry_data_t *telem, int32_t slot_id)
 {
@@ -1892,13 +1831,18 @@ static void run_slot(telemetry_data_t *telem, int min, int sec, int32_t slot_id)
     /* The CTRL keeps its slot readings in RAM only: one that has just restarted has no record for
      * this slot and gives zeros (001903, 2026-11-12 16:34). Its live readings are at most 10 s old
      * (CTRL v1.13 also reads the sensor at start-up): temperature, humidity and wind direction are
-     * spot values anyway; wind speed is the average since the restart. Zeros still aren't sent. */
+     * spot values anyway; wind speed is the average since the restart. */
     if (ctrl_had_no_record) {
         telem->temp_c = telem->live_temp_c;
         telem->humidity_pct = telem->live_humidity_pct;
         telem->wind_speed_avg = telem->live_wind_speed;
         telem->wind_dir_deg = telem->live_wind_dir_deg;
         storage_log_debug("SLOT", "No CTRL record: live readings used");
+    } else if (tws_th_missing(telem) && telem->live_temp_c != 0.0f && telem->live_humidity_pct != 0.0f) {
+        /* 7.06: one failed read at the slot, the sensor answers now: a real reading instead of 0 */
+        telem->temp_c = telem->live_temp_c;
+        telem->humidity_pct = telem->live_humidity_pct;
+        storage_log_debug("SLOT", "Temp/hum 0 at the slot: live readings used");
     }
     limit_wind_speed(telem);
 #else
@@ -1910,25 +1854,6 @@ static void run_slot(telemetry_data_t *telem, int min, int sec, int32_t slot_id)
     note_values_out_of_range(telem);
 
     const char *boot_mode = ui_was_scheduled_boot() ? "SCHEDULED" : "OPERATOR";
-#if (UNIT_CFG == KSNDMC_TWS)
-    /* User, 2026-11-13: a TWS record with temperature or humidity at 0 is never sent. Neither is
-     * real here, so it is a missing reading (sensor, cable, or a CTRL that has just restarted). Not
-     * stored either, so no backlog can send it later. Left unmarked like a silent CTRL: the next
-     * slot's gap fill asks the CTRL for it once more, and the same rule applies there. */
-    if (tws_th_missing(telem)) {
-        snprintf(s_slot_line, sizeof(s_slot_line), "%.14s,%.14s,SKIPPED,NO_TEMP_HUMID,0,-113,0,,%s,%u",
-                 telem->present_time, telem->slot_time, boot_mode, (unsigned int)ui_get_backlog_count());
-        storage_log_debug("SLOT_END", s_slot_line);
-        storage_log_slot(s_slot_line);
-        sms_only_session(telem, slot_id);
-        do_requested_erase();   /* An ERASE_DATA heard just now, before the power-off */
-        ui_set_slot_busy(false);
-        if (!ui_is_display_active() && !ui_is_operator_touched()) {
-            ui_enter_sleep();
-        }
-        return;
-    }
-#endif
     char s_bat[8], s_rf15[8], s_rfday[8];
     fmt_fixed(s_rf15, sizeof(s_rf15), telem->rf_15m_mm, 5, 2);
     fmt_fixed(s_rfday, sizeof(s_rfday), telem->rf_cum_mm, 5, 2);
