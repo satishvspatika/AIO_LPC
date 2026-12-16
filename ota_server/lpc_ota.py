@@ -432,6 +432,9 @@ def init_db():
         # arg: the text to sign and send for a command that changes something, '' for the others
         if "arg" not in [c["name"] for c in con.execute("PRAGMA table_info(commands)")]:
             con.execute("ALTER TABLE commands ADD COLUMN arg TEXT DEFAULT ''")
+        # batch: the same for every station of one Send (0: a command from before this)
+        if "batch" not in [c["name"] for c in con.execute("PRAGMA table_info(commands)")]:
+            con.execute("ALTER TABLE commands ADD COLUMN batch INTEGER DEFAULT 0")
         if "fw_at" not in cols:
             con.execute("ALTER TABLE stations ADD COLUMN fw_at INTEGER DEFAULT 0")
             con.execute("ALTER TABLE stations ADD COLUMN fw_how TEXT DEFAULT ''")
@@ -929,20 +932,27 @@ COMMANDS = {"STATUS": ("Get status", "Battery, signal, records waiting, faults a
             "UPDATE": ("Check for update now", "The unit looks for its firmware update in the same slot, not at its next twice-a-day check")}
 CMD_FIELDS = ("hs", "bv", "sv", "sig", "net", "op", "q", "sd", "rst", "wdt", "clk", "pon", "gps", "sens", "last", "now",
               "img", "unit", "mode", "s2", "srv", "nums", "stop", "fix")
-# name: (title, what it does, needs a tick or the station number typed)
-CHANGES = {"STOP": ("Stop sending", "Records made while stopped stay on the unit and are not sent later, also not after Resume. It still answers here and by SMS", ""),
-           "RESUME": ("Resume sending", "Sends new records again from its next slot. Those made while it was stopped are not sent", ""),
-           "SET_TIME": ("Set the clock", "To this server's time (India)", ""),
-           "SET_SERVER_2": ("Set server 2", "Where a second copy of each record goes", ""),
-           "SERVER_2_OFF": ("Server 2 off", "Forgets server 2; the unit sends to server 1 only", ""),
-           "SET_SERVER_MODE": ("Send to", "Which servers get the records", ""),
-           "GET_NUM": ("List office numbers", "The numbers whose SMS commands the unit obeys", ""),
-           "ADD_NUM": ("Add an office number", "It may then change settings by SMS", ""),
-           "DEL_NUM": ("Remove an office number", "The last one can't be removed", ""),
-           "SET_OTA_SERVER": ("Change office server", "The unit then checks in there and no longer here", "sure"),
-           "OTA_SERVER_DEFAULT": ("Built-in office server", "Back to the address in its firmware", ""),
-           "SET_STN_ID": ("Change station ID", "Wipes the unit's records and unsent backlog. It comes back here as a new station", "sure"),
-           "ERASE_DATA": ("Erase all data", "Wipes the unit's records and unsent backlog, then it restarts. Nothing can bring them back", "id")}
+# name: (title, what it does)
+CHANGES = {"STOP": ("Stop sending", "Records made while stopped stay on the unit and are not sent later, also not after Resume. It still answers here and by SMS"),
+           "RESUME": ("Resume sending", "Sends new records again from its next slot. Those made while it was stopped are not sent"),
+           "SET_TIME": ("Set the clock", "To this server's time (India)"),
+           "SET_SERVER_2": ("Set server 2", "Where a second copy of each record goes"),
+           "SERVER_2_OFF": ("Server 2 off", "Forgets server 2; the unit sends to server 1 only"),
+           "SET_SERVER_MODE": ("Choose servers", "Which servers get the records"),
+           "GET_NUM": ("List office numbers", "The numbers whose SMS commands the unit obeys"),
+           "ADD_NUM": ("Add an office number", "It may then change settings by SMS"),
+           "DEL_NUM": ("Remove an office number", "The last one can't be removed"),
+           "SET_OTA_SERVER": ("Change office server", "The unit then checks in there and no longer here"),
+           "OTA_SERVER_DEFAULT": ("Built-in office server", "Back to the address in its firmware"),
+           "SET_STN_ID": ("Change station ID", "Wipes the unit's records and unsent backlog. It comes back here as a new station"),
+           "ERASE_DATA": ("Erase all data", "Wipes the unit's records and unsent backlog, then it restarts. Nothing can bring them back")}
+# The order on the page. 16 Dec 2026 (user): one area for every command, any number of stations
+CMD_GROUPS = (("Check", ("STATUS", "GPS", "CONFIG", "GET_NUM", "UPDATE")),
+              ("Change", ("STOP", "RESUME", "SET_TIME", "SET_SERVER_MODE", "SET_SERVER_2", "SERVER_2_OFF", "ADD_NUM", "DEL_NUM",
+                          "SET_OTA_SERVER", "OTA_SERVER_DEFAULT")),
+              ("Wipes the unit: one station at a time", ("SET_STN_ID", "ERASE_DATA")))
+CMD_ONE = ("SET_STN_ID", "ERASE_DATA")                      # never to several: each needs its own value, and nothing brings the records back
+CMD_SURE = ("STOP", "SET_OTA_SERVER", "SET_STN_ID")         # a tick that names how many stations
 CMD_EXPIRES_S = 48 * 3600
 CMD_OFFERS = 8                  # given to the unit this many times at most: one it can't answer must not run every slot, or hold up the next
 CMD_KEPT = 50                   # commands kept per station
@@ -1084,64 +1094,78 @@ def change_text(cmd, f, s):
     return "", "No such command."
 
 
-def queue_change(cmd, f):
-    """Puts a command that changes something in one station's queue. Returns the message for the page."""
-    if cmd not in CHANGES:
-        return "No such command."
-    now = int(time.time())
-    with _db_lock, db() as con:
-        s = con.execute("SELECT * FROM stations WHERE key=?", (f.get("stn", ""),)).fetchone()
-        if s is None:
-            return "No such station."
-        if change_block(s):
-            return f"Not sent to {sid(s)}. {change_block(s)}"
-        if CHANGES[cmd][2] == "sure" and f.get("sure") != "1":
-            return f"Not sent: tick the box under {CHANGES[cmd][0]} first."
-        text, wrong = change_text(cmd, f, s)
-        if wrong:
-            return wrong
-        if con.execute("SELECT 1 FROM commands WHERE key=? AND arg=? AND state='wait' AND at>? AND sends<?",
-                       (s["key"], text, now - CMD_EXPIRES_S, CMD_OFFERS)).fetchone():
-            return f"{CHANGES[cmd][0]} is already waiting for {sid(s)}."
-        con.execute("INSERT INTO commands (key, cmd, at, arg) VALUES (?,?,?,?)", (s["key"], cmd, now, text))
-        con.execute("DELETE FROM commands WHERE key=? AND id NOT IN (SELECT id FROM commands WHERE key=?"
-                    " ORDER BY id DESC LIMIT ?)", (s["key"], s["key"], CMD_KEPT))
-        add_event(con, s["shown_id"], f"Office: {CHANGES[cmd][0]} asked for", s["profile"])
-        return f"{CHANGES[cmd][0]}: waiting for {sid(s)}, normally within the hour."
+def cmd_title(cmd):
+    return (COMMANDS.get(cmd) or CHANGES.get(cmd) or (cmd,))[0]
 
 
-def queue_commands(cmd, keys):
-    """Puts cmd in the queue of each station. Returns the message for the page."""
-    if cmd not in COMMANDS:
-        return "No such command."
-    now, sent, already, cant, unset = int(time.time()), [], [], [], []
+def some_names(names, most=6):
+    """'1981, 1982' or, for many, '40 stations'."""
+    return ", ".join(names) if len(names) <= most else f"{len(names)} stations"
+
+
+def send_command(cmd, f, keys):
+    """Puts cmd in the queue of each station. Nothing is queued when the form is wrong. Returns the message for the page."""
+    if cmd not in COMMANDS and cmd not in CHANGES:
+        return "Not sent: choose a command."
+    title, now = cmd_title(cmd), int(time.time())
+    keys = list(dict.fromkeys(keys))
+    todo, sent, already, cant, unset = [], [], [], [], []
     with _db_lock, db() as con:
-        for key in dict.fromkeys(keys):
-            s = con.execute("SELECT * FROM stations WHERE key=?", (key,)).fetchone()
-            if s is None:
+        stations = [s for s in (con.execute("SELECT * FROM stations WHERE key=?", (k,)).fetchone() for k in keys) if s is not None]
+        if not stations:
+            return "Not sent: tick at least one station."
+        if cmd in CMD_ONE and len(keys) != 1:
+            return f"Not sent: {title} goes to one station at a time."
+        if cmd in CMD_SURE and f.get("sure") != str(len(keys)):
+            return f"Not sent: tick the box to confirm {title} for {_plural(len(keys), 'station')}."
+        for s in stations:
+            why = command_block(s) if cmd in COMMANDS else change_block(s)
+            if why:
+                cant.append((sid(s), why))
                 continue
-            if command_block(s):
-                cant.append(sid(s))
-            elif con.execute("SELECT 1 FROM commands WHERE key=? AND cmd=? AND state='wait' AND at>? AND sends<?",
-                             (key, cmd, now - CMD_EXPIRES_S, CMD_OFFERS)).fetchone():
+            text, wrong = ("", "") if cmd in COMMANDS else change_text(cmd, f, s)
+            if wrong:
+                return f"Not sent. {wrong}"
+            todo.append((s, text))
+        batch = con.execute("SELECT COALESCE(MAX(batch), 0) + 1 FROM commands").fetchone()[0]
+        for s, text in todo:
+            if con.execute("SELECT 1 FROM commands WHERE key=? AND cmd=? AND arg=? AND state='wait' AND at>? AND sends<?",
+                           (s["key"], cmd, text, now - CMD_EXPIRES_S, CMD_OFFERS)).fetchone():
                 already.append(sid(s))
-            else:
-                con.execute("INSERT INTO commands (key, cmd, at) VALUES (?,?,?)", (key, cmd, now))
-                con.execute("DELETE FROM commands WHERE key=? AND id NOT IN (SELECT id FROM commands WHERE key=?"
-                            " ORDER BY id DESC LIMIT ?)", (key, key, CMD_KEPT))
-                sent.append(sid(s))
-                if cmd == "UPDATE" and target_build(con, s) is None:
-                    unset.append(sid(s))
-    name, parts = COMMANDS[cmd][0], []
+                continue
+            con.execute("INSERT INTO commands (key, cmd, at, arg, batch) VALUES (?,?,?,?,?)", (s["key"], cmd, now, text, batch))
+            con.execute("DELETE FROM commands WHERE key=? AND id NOT IN (SELECT id FROM commands WHERE key=?"
+                        " ORDER BY id DESC LIMIT ?)", (s["key"], s["key"], CMD_KEPT))
+            if cmd in CHANGES:
+                add_event(con, s["shown_id"], f"Office: {title} asked for", s["profile"])
+            sent.append(sid(s))
+            if cmd == "UPDATE" and target_build(con, s) is None:
+                unset.append(sid(s))
+    parts = []
     if sent:
-        parts.append(f"{name}: waiting for {', '.join(sent)}. Normally within the hour.")
+        parts.append(f"{title}: waiting for {some_names(sent)}. Normally within the hour.")
     if unset:
-        parts.append(f"No update is set for {', '.join(unset)}: choose one first, or the check finds nothing.")
+        parts.append(f"No update is set for {some_names(unset)}: choose one first, or the check finds nothing.")
     if already:
-        parts.append(f"{'Already' if sent else 'Not sent again: already'} waiting for {', '.join(already)}.")
+        parts.append(f"{'Already' if sent else 'Not sent again: already'} waiting for {some_names(already)}.")
     if cant:
-        parts.append(f"{'Skipped' if sent or already else 'Not sent'} (can't take office commands): {', '.join(cant)}.")
-    return " ".join(parts) or "Not sent: tick at least one station."
+        parts.append(f"{'Skipped' if sent or already else 'Not sent to'} {some_names([n for n, _ in cant])}. {cant[0][1]}")
+    return " ".join(parts)
+
+
+def cancel_commands(f):
+    """Cancels one command (id) or all of one Send that still wait (batch)."""
+    col = "id" if re.fullmatch(r"[0-9]{1,12}", f.get("id", "")) else "batch"
+    v = f.get(col, "")
+    if not re.fullmatch(r"[1-9][0-9]{0,11}", v):
+        return "Not cancelled: no such command."
+    with _db_lock, db() as con:
+        gone = con.execute(f"SELECT COUNT(*) FROM commands WHERE {col}=? AND state='wait' AND arg<>'' AND sent_at>0", (int(v),)).fetchone()[0]
+        n = con.execute(f"UPDATE commands SET state='cancel' WHERE {col}=? AND state='wait'", (int(v),)).rowcount
+    if not n:
+        return "Not cancelled: answered already."
+    return (f"Cancelled for {_plural(n, 'station')}." if col == "batch" else "Command cancelled.") + (
+        f" It was sent already to {_plural(gone, 'station')}: the unit may have done it." if gone else "")
 
 
 def unit_piece(q):
@@ -1282,6 +1306,17 @@ label.f{display:block;font-weight:600;margin:14px 0 6px;font-size:13px;color:var
 .upd{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.rowact{margin:0}
 .pw input{width:100%;max-width:340px}
 details summary{cursor:pointer;color:var(--acc);font-size:13.5px;font-weight:600}
+/* Commands: the form and the history */
+.cstep{margin:0 0 8px}.cf{border:0;margin:12px 0 0;padding:0;display:flex;gap:12px;flex-wrap:wrap}.cf label{display:flex;flex-direction:column;gap:4px;font-size:12.5px;font-weight:600;color:var(--ink2)}
+#ccmd{min-width:280px}.cpick{max-height:340px;overflow:auto;border:1px solid var(--line);border-radius:10px;margin-top:10px}.cpick th{position:sticky;top:0;z-index:1;border-top:0}
+.cpick td{padding:7px 12px}.crow label{cursor:pointer}.crow.cant td{color:var(--mute);background:var(--soft)}button:disabled{opacity:.5;cursor:not-allowed;filter:none}
+button.danger{background:var(--bad);border-color:var(--bad);color:#fff}#csurebox{align-self:flex-start}
+.cl{border-top:1px solid var(--line);padding:11px 0}.cl:first-child{border-top:0}.clh{display:grid;grid-template-columns:minmax(150px,1fr) 120px 270px 170px 120px;gap:12px;align-items:center}
+.clh>.pill{justify-self:start}.clt .sub{white-space:normal;overflow-wrap:anywhere}.cls{font-weight:600;text-decoration:none}.clw{font-size:12.5px}.cla{justify-self:end}.clp{display:flex;gap:6px;flex-wrap:wrap}
+.clo{justify-self:start}.clo i{font-style:normal}.clr{margin-top:5px;font-size:13.5px;color:var(--ink2);overflow-wrap:anywhere}.clr .nw{white-space:nowrap}
+.clb{max-height:360px;overflow:auto;border:1px solid var(--line);border-radius:10px;margin-top:10px}.clb td{padding:7px 12px}.pager{justify-content:center;padding-top:12px;border-top:1px solid var(--line)}
+#commands .clh{grid-template-columns:minmax(150px,1fr) minmax(150px,auto) 190px 80px}
+@media (max-width:860px){.clh,#commands .clh{display:flex;flex-wrap:wrap;gap:6px 12px}.clt{flex-basis:100%}#ccmd{min-width:0;width:100%}}
 /* Whole-type banner */
 .banner{display:flex;justify-content:space-between;align-items:center;gap:16px;flex-wrap:wrap;padding:14px 18px;margin:0 0 16px;
 border:1px solid var(--line);border-left:4px solid var(--wait);background:var(--wait-bg);border-radius:var(--r)}
@@ -2627,86 +2662,126 @@ def command_reply(c):
 
 
 def change_detail(c):
-    """What a change was asked for, under its name: "SET_SERVER_MODE 2" -> "2". A server key is not shown."""
+    """What a change was asked for, in words, under its name. A server key is not shown."""
     v = (c["arg"] or "").partition(" ")[2]
     if not v or v == "OFF":
         return ""
-    return f"<div class='sub'>{esc(re.sub(r';key=.*', ';key=…', v))}</div>"
+    if c["cmd"] == "SET_SERVER_MODE":
+        v = {"0": "Server 1 only", "1": "Server 2 only", "2": "Both servers"}.get(v, v)
+    elif c["cmd"] == "SET_SERVER_2":
+        d = dict(x.split("=", 1) for x in v.split(";") if "=" in x)
+        v = f"{d.get('host', '')}:{d.get('port', '')}{d.get('path', '')}" + (", with a key" if d.get("key") else "")
+    elif c["cmd"] == "SET_OTA_SERVER":
+        v = v.replace(" ", ":")
+    return f"<div class='sub'>{esc(v)}</div>"
 
 
-def changes_card(s, back):
-    """The forms for the commands that change something, for one station. One form each, so Enter in a field can only
-    send that field's own command."""
-    why = change_block(s)
-    h = [f"<div class='card' id='changes'><h2>Change settings on {esc(sid(s))}</h2>"]
-    if why:
-        return h[0] + f"<p class='hint' style='margin:0'>{esc(why)}</p></div>"
-    h.append("<p class='hint'>The VARSHA SMS commands, sent from here. The unit takes them when it asks, normally within the hour, "
-             "and answers with what it did.</p><div class='scroll'><table class='list'>")
-
-    def text(name, hint, size=18, kind="text"):
-        return f"<input type='{kind}' name='{name}' placeholder='{esc(hint)}' aria-label='{esc(hint)}' size='{size}' autocomplete='off'> "
-    fields = {"SET_SERVER_2": text("host", "Host name or IP", 24) + text("port", "Port (80)", 7) + text("path", "/path", 20)
-              + text("key", "Key (if any)", 12),
-              "SET_SERVER_MODE": "<select name='mode' aria-label='Which servers'><option value=''>Choose…</option><option value='0'>Server 1 only</option>"
-                                 "<option value='1'>Server 2 only</option><option value='2'>Both servers</option></select> ",
-              "ADD_NUM": text("num", "10-digit number", 14, "tel"), "DEL_NUM": text("num", "10-digit number", 14, "tel"),
-              "SET_OTA_SERVER": text("host", "Host name or IP", 24) + text("port", "Port (80)", 7),
-              "SET_STN_ID": text("id", "New station ID", 14),
-              "ERASE_DATA": text("id", f"Type {sid(s)} to confirm", 22)}
-    for cmd, (title, tip, confirm) in CHANGES.items():
-        sure = "<label style='white-space:nowrap'><input type='checkbox' name='sure' value='1'> I am sure</label> " if confirm == "sure" else ""
-        h.append(f"<tr><td><b>{esc(title)}</b><div class='sub'>{esc(tip)}</div></td><td>"
-                 f"<form method='post' action='/cmd/change' class='row' style='margin:0'><input type='hidden' name='stn' value='{esc(s['key'])}'>"
-                 f"<input type='hidden' name='cmd' value='{cmd}'><input type='hidden' name='back' value='{esc(back)}'>"
-                 f"{fields.get(cmd, '')}{sure}<button class='{'del ' if confirm else ''}small'>{'Erase' if cmd == 'ERASE_DATA' else 'Send'}</button></form></td></tr>")
-    return "".join(h) + "</table></div></div>"
+def cancel_form(field, v, back, label="Cancel"):
+    return (f"<form method='post' action='/cmd/cancel' class='rowact'><input type='hidden' name='{field}' value='{v}'>"
+            f"<input type='hidden' name='back' value='{esc(back)}'><button class='del small'>{label}</button></form>")
 
 
-def commands_log(rows, with_station):
-    """The table of commands (rows: commands joined with shown_id), newest first."""
-    if not rows:
-        return "<p class='hint' style='margin:0'>No commands yet.</p>"
-    h = ["<div class='scroll'><table class='list'><tr>" + ("<th>Station</th>" if with_station else "")
-         + "<th>Command</th><th>Asked</th><th>State</th><th>Answer</th></tr>"]
-    for c in rows:
-        cls, text = command_state(c)
-        cancel = (f"<form method='post' action='/cmd/cancel' class='rowact'><input type='hidden' name='id' value='{c['id']}'>"
-                  f"<input type='hidden' name='back' value='{'/?tab=commands' if with_station else '/s?k=' + esc(c['key'])}'>"
-                  "<button class='del small'>Cancel</button></form>" if cls in ("wait", "busy") else "")
-        answer = command_reply(c)
-        if c["done_at"] and answer:
-            answer = f"{answer}<div class='sub'>{esc(when(c['done_at']))}</div>"
-        h.append("<tr>" + (f"<td class='nw'><a href='/s?k={esc(c['key'])}'><b>{esc(sid(c))}</b></a></td>" if with_station else "")
-                 + f"<td class='nw'>{esc((COMMANDS.get(c['cmd']) or CHANGES.get(c['cmd']) or (c['cmd'],))[0])}{change_detail(c)}</td><td class='seen'>{esc(when(c['at']))}</td>"
-                 f"<td class='nw'><div class='upd'><span class='pill {cls}'>{esc(text)}</span>{cancel}</div></td>"
-                 f"<td>{answer or '<span class=mute>—</span>'}</td></tr>")
-    return "".join(h) + "</table></div>"
+def command_answer(c):
+    a = command_reply(c)
+    return f"{a} <span class='mute nw'>· {esc(when(c['done_at']))}</span>" if a and c["done_at"] else a
 
 
-def commands_rows(con, key=None, limit=15):
-    """The newest commands, of one station or of all."""
+def commands_rows(con, key):
+    """The newest commands of one station."""
     return con.execute("SELECT commands.*, stations.shown_id, stations.profile FROM commands JOIN stations ON stations.key=commands.key"
-                       + (" WHERE commands.key=?" if key else "") + " ORDER BY commands.id DESC LIMIT ?",
-                       (key, limit) if key else (limit,)).fetchall()
+                       " WHERE commands.key=? ORDER BY commands.id DESC LIMIT 10", (key,)).fetchall()
+
+
+def command_line(c, back, station):
+    """One command to one station: what, when, how it stands and the answer."""
+    cls, text = command_state(c)
+    a = command_answer(c)
+    return (f"<div class='cl'><div class='clh'><div class='clt'><b>{esc(cmd_title(c['cmd']))}</b>{change_detail(c)}</div>"
+            + (f"<a class='cls' href='/s?k={esc(c['key'])}'>{esc(sid(c))}</a>" if station else "")
+            + f"<span class='pill {cls}'>{esc(text)}</span><span class='clw mute'>{esc(when(c['at']))}</span>"
+            f"<span class='cla'>{cancel_form('id', c['id'], back) if cls in ('wait', 'busy') else ''}</span></div>"
+            + (f"<div class='clr'>{a}</div>" if a else "") + "</div>")
+
+
+CMD_PAGE = 20       # Sends on one page of the history
+CMD_KIND = {"ok": "done", "bad": "failed", "wait": "waiting", "busy": "waiting", "off": "cancelled"}
+
+
+def commands_history(con, flt="all", find="", pg=0, opened=()):
+    """(HTML, anything waiting, number of pages): one line per Send, its stations shown when opened."""
+    groups = {}
+    for c in con.execute("SELECT commands.*, stations.shown_id, stations.profile FROM commands JOIN stations ON stations.key=commands.key"
+                         " ORDER BY commands.id DESC"):
+        groups.setdefault(c["batch"] or -c["id"], []).append(c)
+    find, shown, busy = find.strip().lower(), [], False
+    for b, rows in groups.items():
+        kinds = [CMD_KIND[command_state(c)[0]] for c in rows]
+        busy = busy or "waiting" in kinds
+        if find:
+            kept = [(c, k) for c, k in zip(rows, kinds) if find in sid(c).lower()]
+            rows, kinds = [c for c, _ in kept], [k for _, k in kept]
+        if rows and (flt == "all" or flt in kinds):
+            shown.append((b, rows, kinds))
+    pages = max(1, -(-len(shown) // CMD_PAGE))
+    pg = max(0, min(pg, pages - 1))
+    back, h = "/?tab=commands", []
+    for b, rows, kinds in shown[pg * CMD_PAGE:(pg + 1) * CMD_PAGE]:
+        if len(rows) == 1:
+            h.append(command_line(rows[0], back, True))
+            continue
+        c, is_open = rows[0], str(b) in opened
+        pills = "".join(f"<span class='pill {cls}'>{kinds.count(k)} {k}</span>" for cls, k in
+                        (("bad", "failed"), ("wait", "waiting"), ("ok", "done"), ("off", "cancelled")) if k in kinds)
+        h.append(f"<div class='cl{' open' if is_open else ''}'><div class='clh'><div class='clt'><b>{esc(cmd_title(c['cmd']))}</b>{change_detail(c)}</div>"
+                 f"<button type='button' class='plain small clo' data-b='{b}' aria-expanded='{'true' if is_open else 'false'}'>"
+                 f"{_plural(len(rows), 'station')} <i>{'▴' if is_open else '▾'}</i></button><span class='clp'>{pills}</span>"
+                 f"<span class='clw mute'>{esc(when(c['at']))}</span>"
+                 f"<span class='cla'>{cancel_form('batch', b, back, 'Cancel waiting') if 'waiting' in kinds and b > 0 and not find else ''}</span></div>")
+        if is_open:
+            order = {"failed": 0, "waiting": 1, "done": 2, "cancelled": 3}
+            h.append("<div class='clb'><table class='list'>")
+            for k, c in sorted(zip(kinds, rows), key=lambda x: (order[x[0]], sid(x[1]))):
+                cls, text = command_state(c)
+                h.append(f"<tr><td class='nw'><a href='/s?k={esc(c['key'])}'>{esc(sid(c))}</a></td><td class='nw'><span class='pill {cls}'>{esc(text)}</span></td>"
+                         f"<td>{command_answer(c) or '<span class=mute>—</span>'}</td></tr>")
+            h.append("</table></div>")
+        h.append("</div>")
+    if not h:
+        h.append("<p class='hint' style='margin:10px 0 0'>" + ("Nothing matches." if groups else "No commands sent yet.") + "</p>")
+    if pages > 1:
+        h.append(f"<div class='row pager'><button type='button' class='plain small' data-pg='{pg - 1}'{' disabled' if pg == 0 else ''}>Newer</button>"
+                 f"<span class='mute'>Page {pg + 1} of {pages}</span>"
+                 f"<button type='button' class='plain small' data-pg='{pg + 1}'{' disabled' if pg == pages - 1 else ''}>Older</button></div>")
+    return "".join(h), busy
 
 
 def commands_live(q):
-    """JSON for the page's script: the table again, and each station's last contact."""
+    """JSON for the page's script: the history again, and each station's last contact."""
     key = q.get("k", "")
     with db() as con:
-        rows = commands_rows(con, key, 15) if key else commands_rows(con, None, 100)
-        seen = {} if key else {s["key"]: when(heard_at(s)) for s in con.execute("SELECT * FROM stations")}
-    return json.dumps({"log": commands_log(rows, not key), "seen": seen,
-                       "busy": any(command_state(c)[0] in ("wait", "busy") for c in rows)}).encode()
+        if key:
+            rows = commands_rows(con, key)
+            log, seen = station_log(rows), {}
+            busy = any(command_state(c)[0] in ("wait", "busy") for c in rows)
+        else:
+            flt = q.get("f", "all") if q.get("f") in ("waiting", "failed") else "all"
+            pg = int(q["p"]) if re.fullmatch(r"[0-9]{1,5}", q.get("p", "")) else 0
+            log, busy = commands_history(con, flt, q.get("q", "")[:20], pg, q.get("o", "").split(","))
+            seen = {s["key"]: when(heard_at(s)) for s in con.execute("SELECT * FROM stations")}
+    return json.dumps({"log": log, "seen": seen, "busy": busy}).encode()
+
+
+def station_log(rows):
+    return "".join(command_line(c, f"/s?k={c['key']}", False) for c in rows)
 
 
 COMMANDS_JS = """<script>
 (function(){
-var url=%s,box=document.getElementById('cmdlog'),last='',timer=null;
-function tick(){
-  if(document.hidden){timer=setTimeout(tick,5000);return;}
-  fetch(url,{credentials:'same-origin',cache:'no-store'})
+var url=%s,box=document.getElementById('cmdlog'),last='',timer=null,st={f:'all',q:'',p:0,o:[]};
+function load(){
+  clearTimeout(timer);
+  var u=url+(url.indexOf('?')<0?'?f='+st.f+'&q='+encodeURIComponent(st.q)+'&p='+st.p+'&o='+st.o.join(','):'');
+  fetch(u,{credentials:'same-origin',cache:'no-store'})
     .then(function(r){if(!r.ok||r.redirected)throw 0;return r.json();})
     .then(function(d){
       if(box&&d.log!==last){box.innerHTML=d.log;last=d.log;}
@@ -2714,14 +2789,67 @@ function tick(){
       timer=setTimeout(tick,d.busy?10000:30000);})
     .catch(function(){timer=setTimeout(tick,30000);});
 }
+function tick(){if(document.hidden){timer=setTimeout(tick,5000);return;}load();}
 timer=setTimeout(tick,5000);
-var find=document.getElementById('cfind'),all=document.getElementById('call'),n=document.getElementById('cn');
-var rows=[].slice.call(document.querySelectorAll('.crow'));
-function count(){if(n)n.textContent=rows.filter(function(r){return r.querySelector('input').checked;}).length+' ticked';}
-if(find)find.addEventListener('input',function(){var t=find.value.trim().toLowerCase();
-  rows.forEach(function(r){r.hidden=r.dataset.t.indexOf(t)<0;});if(all)all.checked=false;});
-if(all)all.addEventListener('change',function(){rows.forEach(function(r){if(!r.hidden)r.querySelector('input').checked=all.checked;});count();});
-rows.forEach(function(r){r.querySelector('input').addEventListener('change',count);});count();
+if(box)box.addEventListener('click',function(e){
+  var b=e.target.closest('[data-b]'),p=e.target.closest('[data-pg]');
+  if(b){var i=st.o.indexOf(b.dataset.b);if(i<0)st.o.push(b.dataset.b);else st.o.splice(i,1);load();}
+  if(p&&!p.disabled){st.p=+p.dataset.pg;load();}});
+document.querySelectorAll('[data-hf]').forEach(function(b){b.addEventListener('click',function(){
+  document.querySelectorAll('[data-hf]').forEach(function(x){x.classList.toggle('on',x===b);});st.f=b.dataset.hf;st.p=0;load();});});
+var hq=document.getElementById('hq'),ht=null;
+if(hq)hq.addEventListener('input',function(){clearTimeout(ht);ht=setTimeout(function(){st.q=hq.value;st.p=0;load();},250);});
+
+var form=document.getElementById('cform');if(!form)return;
+var $=function(i){return document.getElementById(i);};
+var sel=$('ccmd'),find=$('cfind'),type=$('ctype'),ver=$('cver'),all=$('call'),cant=$('ccant'),sure=$('csure'),go=$('cgo');
+var rows=[].slice.call(form.querySelectorAll('.crow')),fixed=form.dataset.one||'';
+function opt(){return sel.options[sel.selectedIndex].dataset;}
+function box1(r){return r.querySelector('input');}
+function why(r){return r.dataset.no||(opt().sign?r.dataset.nosign:'')||'';}
+function chosen(){return rows.filter(function(r){return box1(r).checked;});}
+function plural(n){return n+' station'+(n===1?'':'s');}
+function show(){
+  var t=find.value.trim().toLowerCase();
+  rows.forEach(function(r){
+    r.hidden=(t&&r.dataset.t.indexOf(t)<0)||(type.value&&r.dataset.p!==type.value)||(ver.value&&r.dataset.v!==ver.value)||(!!why(r)&&!cant.checked);});
+  $('cnone').hidden=rows.some(function(r){return !r.hidden;});
+  var v=rows.filter(function(r){return !r.hidden&&!why(r);});
+  all.checked=v.length>0&&v.every(function(r){return box1(r).checked;});
+  all.disabled=!!opt().one||!v.length;
+}
+function state(keep){
+  var names=fixed?[fixed]:chosen().map(function(r){return r.dataset.n;}),n=names.length,cmd=sel.value;
+  if(!fixed){
+    $('cpick').textContent=n?plural(n)+' chosen: '+names.slice(0,12).join(', ')+(n>12?' and '+(n-12)+' more':''):'No station chosen';
+    $('cclear').hidden=!n;}
+  if(!keep)sure.checked=false;
+  sure.value=n;
+  $('csurebox').hidden=!(opt().sure&&n);
+  $('csuretext').textContent='Yes: '+(cmd?sel.options[sel.selectedIndex].text:'')+' on '+plural(n);
+  go.disabled=!cmd||!n||(!!opt().sure&&!sure.checked);
+  go.textContent=cmd==='ERASE_DATA'&&n?'Erase all data on '+names[0]:fixed?'Send':n?'Send to '+plural(n):'Send';
+  go.classList.toggle('danger',!!opt().one);
+}
+function command(){
+  var d=opt();
+  $('ctip').textContent=d.tip||'';
+  form.querySelectorAll('[data-for]').forEach(function(e){var on=e.dataset.for===sel.value;e.hidden=!on;e.disabled=!on;});
+  var first=true;
+  rows.forEach(function(r){var w=why(r),i=box1(r);i.disabled=!!w;if(w||(d.one&&i.checked&&!first))i.checked=false;else if(i.checked)first=false;
+    r.classList.toggle('cant',!!w);r.querySelector('.cwhy').textContent=w;});
+  if(!fixed)show();state();
+}
+sel.addEventListener('change',command);sure.addEventListener('change',function(){state(true);});
+if(!fixed){
+  [find,type,ver,cant].forEach(function(e){e.addEventListener('input',show);});
+  find.addEventListener('keydown',function(e){if(e.key==='Enter')e.preventDefault();});
+  all.addEventListener('change',function(){rows.forEach(function(r){if(!r.hidden&&!why(r))box1(r).checked=all.checked;});state();});
+  rows.forEach(function(r){box1(r).addEventListener('change',function(){
+    if(opt().one&&box1(r).checked)rows.forEach(function(x){if(x!==r)box1(x).checked=false;});show();state();});});
+  $('cclear').addEventListener('click',function(){rows.forEach(function(r){box1(r).checked=false;});show();state();});
+}
+command();
 })();
 </script>"""
 
@@ -2730,69 +2858,88 @@ def commands_script(key=""):
     return COMMANDS_JS % json.dumps("/cmd/live" + (f"?k={key}" if key else ""))
 
 
+def command_choice(no_sign=""):
+    """The command list, its explanation and the fields each command needs. no_sign: why signed ones can't go (one station)."""
+    h = ["<select id='ccmd' name='cmd' aria-label='Command'><option value=''>Choose a command…</option>"]
+    for group, cmds in CMD_GROUPS:
+        h.append(f"<optgroup label='{esc(group)}'>")
+        for c in cmds:
+            title, tip = (COMMANDS.get(c) or CHANGES[c])[:2]
+            h.append(f"<option value='{c}' data-tip='{esc(tip)}.'" + (" data-sign='1'" if c in CHANGES else "")
+                     + (" data-one='1'" if c in CMD_ONE else "") + (" data-sure='1'" if c in CMD_SURE else "")
+                     + (" disabled" if no_sign and c in CHANGES else "") + f">{esc(title)}</option>")
+        h.append("</optgroup>")
+    h.append("</select><p class='hint' id='ctip' style='margin:8px 0 0'></p>")
+
+    def text(name, label, hint="", size=18, kind="text", need=True):
+        return (f"<label>{esc(label)}<input type='{kind}' name='{name}' placeholder='{esc(hint)}' size='{size}' autocomplete='off'"
+                f"{' required' if need else ''}></label>")
+    server = text("host", "Host name or IP", "server.example.com", 24) + text("port", "Port", "80", 6, need=False)
+    fields = {"SET_SERVER_2": server + text("path", "Path", "/api/data", 20) + text("key", "Key, if any", "", 14, need=False),
+              "SET_SERVER_MODE": "<label>Send records to<select name='mode' required><option value=''>Choose…</option><option value='0'>Server 1 only</option>"
+                                 "<option value='1'>Server 2 only</option><option value='2'>Both servers</option></select></label>",
+              "ADD_NUM": text("num", "Phone number", "10 digits", 14, "tel"), "DEL_NUM": text("num", "Phone number", "10 digits", 14, "tel"),
+              "SET_OTA_SERVER": server, "SET_STN_ID": text("id", "New station ID", "", 14),
+              "ERASE_DATA": text("id", "Type the station's ID to confirm", "", 14)}
+    h += [f"<fieldset class='cf' data-for='{c}' hidden disabled>{x}</fieldset>" for c, x in fields.items()]
+    return "".join(h)
+
+
+COMMAND_SEND = ("<label class='tick' id='csurebox' hidden><input type='checkbox' name='sure' id='csure' value=''><span id='csuretext'></span></label>"
+                "<div><button id='cgo'>Send</button></div>")
+
+
 def commands_card(s, rows):
-    """The Commands card on a station's page."""
+    """The Commands card on a station's page: the same form, for this station only."""
     why = command_block(s)
-    h = ("<div class='card' id='commands'><h2>Commands</h2><p class='hint'>The unit asks for commands once an hour, after "
-         "sending its record, and in each of the next 4 slots after a command or a SEND STATUS.</p>")
+    h = "<div class='card' id='commands'><h2>Commands</h2>"
     if why:
         h += f"<p class='hint' style='margin:0'><b>Not available.</b> {esc(why)}</p>"
     else:
-        h += (f"<form method='post' action='/cmd' class='row' style='margin:0 0 14px'><input type='hidden' name='stn' value='{esc(s['key'])}'>"
-              f"<input type='hidden' name='back' value='/s?k={esc(s['key'])}'>"
-              + "".join(f"<button class='plain' name='cmd' value='{c}' title='{esc(tip)}'>{esc(t)}</button>"
-                        for c, (t, tip) in COMMANDS.items()) + "</form>")
-    if rows or not why:
-        h += f"<div id='cmdlog'>{commands_log(rows, False)}</div>"
+        no_sign = change_block(s)
+        h += ("<p class='hint'>The unit takes commands once an hour, and in each of the next 4 slots after a command or a SEND STATUS.</p>"
+              f"<form method='post' action='/cmd' id='cform' class='stack' data-one='{esc(sid(s))}'><input type='hidden' name='stn' value='{esc(s['key'])}'>"
+              f"<input type='hidden' name='back' value='/s?k={esc(s['key'])}'><div>{command_choice(no_sign)}"
+              + (f"<p class='hint' style='margin:8px 0 0'>Only status, location, settings and update check for now. {esc(no_sign)}</p>" if no_sign else "")
+              + f"</div>{COMMAND_SEND}</form>")
+    if rows:
+        h += f"<h2 style='margin-top:20px'>Latest</h2><div id='cmdlog' class='clog'>{station_log(rows)}</div>"
     return h + "</div>"
 
 
-def commands_tab(pick=""):
-    """The Commands page: one command to any number of stations, changes to one station (pick: its key), and what came back."""
+def commands_tab():
+    """The Commands page: any command to any number of stations, and what came back."""
     with db() as con:
         stations = newest_first(con.execute("SELECT * FROM stations ORDER BY CAST(key AS INTEGER), key").fetchall())
-        rows = commands_rows(con, None, 100)
-    can = [s for s in stations if not command_block(s)]
-    esp_old = [s for s in stations if command_block(s) and s["profile"] in ESP_TYPES and s["profile"] not in DWLR_TYPES]
-    h = ["<div class='here' style='margin-bottom:16px'><h1>Commands</h1></div><div class='card'><h2>Send a command</h2>"
-         "<p class='hint'>Each unit asks for commands once an hour, after sending its record, and in each of the next 4 slots after a "
-         f"command or a SEND STATUS. A command not answered after {CMD_OFFERS} tries or 48 hours is dropped. These commands change no setting on "
-         "the unit; those that do are under Change settings, one station at a time.</p>"]
-    if can:
-        h.append("<form method='post' action='/cmd' class='stack'><input type='hidden' name='back' value='/?tab=commands'>"
-                 "<div><label class='f' for='ccmd'>1. Command</label><select id='ccmd' name='cmd'>"
-                 + "".join(f"<option value='{c}'>{esc(t)}: {esc(tip)}</option>" for c, (t, tip) in COMMANDS.items())
-                 + "</select></div><div><label class='f' for='cfind'>2. Stations</label>"
-                 "<div class='row' style='margin-bottom:10px'><input id='cfind' type='search' placeholder='Filter by station or type' size='26'>"
-                 "<span id='cn' class='mute'></span></div><div class='scroll'><table class='list'>"
-                 "<tr><th><input type='checkbox' id='call' aria-label='Tick every station shown'></th><th>Station</th><th>Type</th>"
-                 "<th>Firmware</th><th>Last contact</th></tr>")
-        for s in can:
-            t = TYPES.get(s["profile"], "?").split(" · ", 1)[-1]
-            h.append(f"<tr class='crow' data-t='{esc((sid(s) + ' ' + t).lower())}'><td><input type='checkbox' name='stn' value='{esc(s['key'])}'"
-                     f" aria-label='Station {esc(sid(s))}'></td><td class='nw'><a href='/s?k={esc(s['key'])}'><b>{esc(sid(s))}</b></a></td>"
-                     f"<td class='nw'>{esc(t)}</td><td>{esc(cmd_version(s))}</td>"
-                     f"<td class='seen' data-ck='{esc(s['key'])}'>{esc(when(heard_at(s)))}</td></tr>")
-        h.append("</table></div></div><div class='row'><button>Send command</button></div></form>")
-    else:
-        h.append("<p class='hint' style='margin:0'><b>No station can take commands yet.</b> They need AIO9 ESP32 firmware 7.06 "
-                 "or later: upload it and send it to a station first.</p>")
-    if esp_old:
-        h.append(f"<p class='hint' style='margin:14px 0 0'>{_plural(len(esp_old), 'other AIO9 ESP32 station')} need"
-                 f"{'s' if len(esp_old) == 1 else ''} firmware 7.06 first. LPC stations come later.</p>")
-    h.append("</div>")
-    if can:
-        h.append("<div class='card'><h2>Change settings</h2><p class='hint'>Stop or resume sending, servers, clock, office numbers, station ID, "
-                 "erase. One station at a time.</p><form method='get' action='/' class='row' style='margin:0'><input type='hidden' name='tab' value='commands'>"
-                 "<select name='k' aria-label='Station'>"
-                 + "".join(f"<option value='{esc(s['key'])}'{' selected' if s['key'] == pick else ''}>{esc(sid(s))} · "
-                           f"{esc(TYPES.get(s['profile'], '?').split(' · ', 1)[-1])}</option>" for s in can)
-                 + "</select><button>Open</button></form></div>")
-        one = next((s for s in can if s["key"] == pick), None)
-        if one is not None:
-            h.append(changes_card(one, f"/?tab=commands&k={pick}"))
-    h.append(f"<div class='card'><h2>Latest commands</h2><p class='hint'>The last 100, newest first.</p><div id='cmdlog'>"
-             f"{commands_log(rows, True)}</div></div>")
+        log, _ = commands_history(con)
+    stations = [s for s in stations if s["profile"] in TYPES]
+
+    def tname(s):
+        return TYPES[s["profile"]].replace("ESP32 · ", "", 1)
+    types = sorted({tname(s) for s in stations})
+    vers = sorted({cmd_version(s) or "?" for s in stations}, reverse=True)
+    h = ["<div class='here' style='margin-bottom:16px'><h1>Commands</h1></div><div class='card'><form method='post' action='/cmd' id='cform' class='stack'>"
+         "<input type='hidden' name='back' value='/?tab=commands'>"
+         f"<div><h2 class='cstep'>1. Command</h2>{command_choice()}</div><div><h2 class='cstep'>2. Stations</h2>"
+         "<div class='row'><input id='cfind' type='search' placeholder='Find a station' aria-label='Find a station' size='16'>"
+         "<select id='ctype' aria-label='Type'><option value=''>All types</option>" + "".join(f"<option>{esc(t)}</option>" for t in types) + "</select>"
+         "<select id='cver' aria-label='Firmware'><option value=''>All firmware</option>" + "".join(f"<option>{esc(v)}</option>" for v in vers) + "</select>"
+         "<label class='mute' style='font-size:13px'><input type='checkbox' id='ccant'> Show stations that can't take it</label></div>"
+         "<div class='cpick'><table class='list'><thead><tr><th><input type='checkbox' id='call' aria-label='Tick every station shown'></th><th>Station</th><th>Type</th>"
+         "<th>Firmware</th><th>Last contact</th></tr></thead><tbody>"]
+    for s in stations:
+        no, ver = command_block(s), cmd_version(s) or "?"
+        h.append(f"<tr class='crow' data-t='{esc((sid(s) + ' ' + tname(s)).lower())}' data-n='{esc(sid(s))}' data-p='{esc(tname(s))}' data-v='{esc(ver)}'"
+                 f" data-no='{esc(no)}' data-nosign='{esc(change_block(s))}'><td><input type='checkbox' name='stn' value='{esc(s['key'])}' id='c_{esc(s['key'])}'></td>"
+                 f"<td class='nw'><label for='c_{esc(s['key'])}'><b>{esc(sid(s))}</b></label></td><td class='nw'>{esc(tname(s))}</td><td class='nw'>{esc(ver)}</td>"
+                 f"<td class='seen'><span data-ck='{esc(s['key'])}'>{esc(when(heard_at(s)))}</span><div class='sub cwhy' style='white-space:normal'></div></td></tr>")
+    h.append("</tbody></table><p class='hint' id='cnone' style='margin:12px 14px' hidden>No station to show. Commands need AIO9 ESP32 firmware 7.06 or later.</p></div>"
+             "<div class='row' style='margin-top:10px'><span id='cpick'></span><button type='button' class='plain small' id='cclear' hidden>Clear</button></div></div>"
+             f"{COMMAND_SEND}</form></div><div class='card'><div class='head' style='margin-bottom:6px'><h2>Sent commands</h2><div class='row'>"
+             "<span class='theme'><button type='button' class='on' data-hf='all'>All</button><button type='button' data-hf='waiting'>Waiting</button>"
+             "<button type='button' data-hf='failed'>Failed</button></span><input id='hq' type='search' placeholder='Station' aria-label='Find a station in the history' size='12'>"
+             "</div></div><p class='hint'>Units ask for commands once an hour, and in each of the next 4 slots after a command or a SEND STATUS. "
+             f"One not answered in 48 hours, or after {CMD_OFFERS} tries, is dropped.</p><div id='cmdlog' class='clog'>{log}</div></div>")
     return "".join(h), commands_script()
 
 
@@ -2844,8 +2991,6 @@ def station_page(key, message=""):
 
     if s["profile"] in ESP_TYPES and s["profile"] not in DWLR_TYPES:
         h.append(commands_card(s, cmds))
-        if not command_block(s):
-            h.append(changes_card(s, f"/s?k={s['key']}"))
 
     # Health: the daily report comes with the check (LPC1768; ESP32 from firmware 6.57)
     # Health: shown for every station; an ESP32 station without a report yet says which firmware sends it
@@ -3118,7 +3263,7 @@ def office_page(tab, message="", q=None):
     if tab == "password":
         return page("Password", password_tab(), tab, message)
     if tab == "commands":
-        body, script = commands_tab(q.get("k", ""))
+        body, script = commands_tab()
         return page("Commands", body, tab, message, script)
     if tab == "home":
         return page("AIO Stations", home_tab(q.get("show", "")), tab, message)
@@ -3384,17 +3529,10 @@ class Handler(BaseHTTPRequestHandler):
             message = do_send(f, lists.get("stn", []))
         elif url.path == "/cmd":
             tab = "commands"
-            message = queue_commands(f.get("cmd", ""), lists.get("stn", []))
-        elif url.path == "/cmd/change":
-            tab = "commands"
-            message = queue_change(f.get("cmd", ""), f)
+            message = send_command(f.get("cmd", ""), f, lists.get("stn", []))
         elif url.path == "/cmd/cancel":
             tab = "commands"
-            if re.fullmatch(r"[0-9]{1,12}", f.get("id", "")):
-                with _db_lock, db() as con:
-                    n = con.execute("UPDATE commands SET state='cancel' WHERE id=? AND state='wait'", (int(f["id"]),)).rowcount
-                    gone = con.execute("SELECT 1 FROM commands WHERE id=? AND arg<>'' AND sent_at>0", (int(f["id"]),)).fetchone()
-                message = "Cancelled, but it was sent already: the unit may have done it." if n and gone else "Command cancelled." if n else "Not cancelled: the unit has answered it already."
+            message = cancel_commands(f)
         elif url.path == "/station":
             target = f.get("target", "type")
             if target in ("type", "hold") or target.isdigit():
@@ -3499,7 +3637,7 @@ class Handler(BaseHTTPRequestHandler):
                 message = "Password changed. Use the new one from now on."
         from urllib.parse import quote
         back = f.get("back", "") if isinstance(f.get("back", ""), str) else ""
-        if not re.fullmatch(r"/(\?tab=commands(&k=[0-9A-Za-z]{1,12}(~[A-Z])?)?|\?tab=(stations|firmware|history)&type=[0-9]{1,2}|s\?k=[0-9A-Za-z]{1,12}(~[A-Z])?)", back):
+        if not re.fullmatch(r"/(\?tab=commands|\?tab=(stations|firmware|history)&type=[0-9]{1,2}|s\?k=[0-9A-Za-z]{1,12}(~[A-Z])?)", back):
             back = f"/?tab={tab}"
         self.redirect(back + ("&m=" + quote(message) if message else ""))
 
