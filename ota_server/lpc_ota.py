@@ -930,8 +930,8 @@ COMMANDS = {"STATUS": ("Get status", "Battery, signal, records waiting, faults a
 CMD_FIELDS = ("hs", "bv", "sv", "sig", "net", "op", "q", "sd", "rst", "wdt", "clk", "pon", "gps", "sens", "last", "now",
               "img", "unit", "mode", "s2", "srv", "nums", "stop", "fix")
 # name: (title, what it does, needs a tick or the station number typed)
-CHANGES = {"STOP": ("Stop sending", "Records stay on the unit and are not sent until Resume. It still answers here and by SMS", ""),
-           "RESUME": ("Resume sending", "Sends again from its next slot", ""),
+CHANGES = {"STOP": ("Stop sending", "Records made while stopped stay on the unit and are not sent later, also not after Resume. It still answers here and by SMS", ""),
+           "RESUME": ("Resume sending", "Sends new records again from its next slot. Those made while it was stopped are not sent", ""),
            "SET_TIME": ("Set the clock", "To this server's time (India)", ""),
            "SET_SERVER_2": ("Set server 2", "Where a second copy of each record goes", ""),
            "SERVER_2_OFF": ("Server 2 off", "Forgets server 2; the unit sends to server 1 only", ""),
