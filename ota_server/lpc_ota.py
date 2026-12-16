@@ -2113,6 +2113,13 @@ def pick_type(ptype):
     return max(TYPES, key=lambda p: (counts[p], -p))
 
 
+def newest_first(stations):
+    """16 Dec 2026 (user): the station lists start with the unit heard from last (a check, health report, SEND
+    STATUS or finished update all set last_seen) and end with the longest silent, then those never heard from.
+    Stations heard from at the same second keep the order given."""
+    return sorted(stations, key=lambda s: -(s["last_seen"] or 0))
+
+
 def stations_tab(ptype, search, show=""):
     with db() as con:
         builds = con.execute("SELECT * FROM builds ORDER BY id DESC").fetchall()
@@ -2140,7 +2147,7 @@ def stations_tab(ptype, search, show=""):
 
     # The type's stations
     esp = ptype in ESP_TYPES
-    rows = [s for s in stations if s["profile"] == ptype]
+    rows = newest_first(s for s in stations if s["profile"] == ptype)
     if search:
         rows = [s for s in rows if search.lstrip("0") in s["shown_id"].lstrip("0")]
     if show:
@@ -2235,7 +2242,7 @@ def stations_tab(ptype, search, show=""):
     # Needs attention: this type's stations (the type switch above counts the others).
     # 26 Nov 2026 (user): at the bottom of the Stations tab (it was above the stations list)
     flagged = []
-    for s in stations:
+    for s in newest_first(stations):
         if s["profile"] != ptype:
             continue
         a = attention_full(s, health_of(s))
@@ -2574,8 +2581,7 @@ def home_tab(show=""):
 
 def home_list(show, stations, st_builds):
     """The main page's list behind a tile: the stations of every type that the tile counts."""
-    rows = [s for s in stations if shows(show, s, st_builds[s["key"]])]
-    rows.sort(key=lambda s: (s["profile"], s["key"]))
+    rows = newest_first(s for s in stations if shows(show, s, st_builds[s["key"]]))
     h = [f"<div class='card' id='list'><div class='head'><h2>{SHOW[show]} <span class='mute' style='font-size:14px;"
          f"font-weight:500'>{len(rows)}</span></h2><a href='/?tab=home'>Show all types</a></div>"]
     if show == "act" and rows:

@@ -32,6 +32,9 @@ The health app (port 80, 8000) and the BIH dashboard (port 5001) are separate an
 - **Stations**: the type's totals at the top (stations, act now, updating now, updated), then "Act now" and "Watch" for the type (below), then one row per station: firmware, battery, signal, records
   sent the last day (and how many by backlog), last check, update state. Click a station for its page:
   latest health report, firmware update control, health history, events.
+- **Order** (16 Dec 2026): the station lists (Stations, Act now, Watch, and the main page's lists) start with the
+  station heard from last and end with the longest silent, then those never heard from. The order is worked out when
+  the page is loaded; the live redraw does not move rows. The tick boxes in Send an update stay in number order.
 - **Stopping an update**: the Stop button on a station's row (while it is waiting or downloading), "Stop updates
   for ticked stations" in Send an update, or "Stop update" on the station's page. A whole-type update shows as a
   banner at the top of the type's Stations tab with "Stop for the whole type"; stations set one by one keep theirs.
