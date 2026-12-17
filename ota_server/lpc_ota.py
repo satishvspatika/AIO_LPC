@@ -21,6 +21,7 @@ header and CRC are right: the same checks the unit makes before it installs anyt
 same for every station type; a station gets it only when it has no main-board update waiting.
 """
 import contextlib
+import datetime
 import hashlib
 import hmac
 import html
@@ -933,8 +934,8 @@ COMMANDS = {"STATUS": ("Get status", "Battery, signal, records waiting, faults a
 CMD_FIELDS = ("hs", "bv", "sv", "sig", "net", "op", "q", "sd", "rst", "wdt", "clk", "pon", "gps", "sens", "last", "now",
               "img", "unit", "mode", "s2", "srv", "nums", "stop", "fix")
 # name: (title, what it does)
-CHANGES = {"STOP": ("Stop sending", "Records made while stopped stay on the unit and are not sent later, also not after Resume. It still answers here and by SMS"),
-           "RESUME": ("Resume sending", "Sends new records again from its next slot. Those made while it was stopped are not sent"),
+CHANGES = {"STOP": ("Stop sending", "Records made while stopped stay on the unit and are not sent later, also not after Resume, unless you use Send records again. It still answers here and by SMS"),
+           "RESUME": ("Resume sending", "Sends new records again from its next slot. For those made while it was stopped, use Send records again"),
            "SET_TIME": ("Set the clock", "To this server's time (India)"),
            "SET_SERVER_2": ("Set server 2", "Where a second copy of each record goes"),
            "SERVER_2_OFF": ("Server 2 off", "Forgets server 2; the unit sends to server 1 only"),
@@ -944,15 +945,19 @@ CHANGES = {"STOP": ("Stop sending", "Records made while stopped stay on the unit
            "DEL_NUM": ("Remove an office number", "The last one can't be removed"),
            "SET_OTA_SERVER": ("Change office server", "The unit then checks in there and no longer here"),
            "OTA_SERVER_DEFAULT": ("Built-in office server", "Back to the address in its firmware"),
+           "RESEND": ("Send records again", "The unit's stored records of one time, or from one time to another (24 hours at most). The server may get some twice, "
+                      "with the same values. Slots without a reading are left out"),
+           "RESTART": ("Restart the unit", "After it has answered. Settings and records are kept"),
+           "SET_RF_RES": ("Set rain resolution", "Wipes the unit's records and unsent backlog, then it restarts, as on the keypad. Nothing happens if it is set so already"),
            "SET_STN_ID": ("Change station ID", "Wipes the unit's records and unsent backlog. It comes back here as a new station"),
            "ERASE_DATA": ("Erase all data", "Wipes the unit's records and unsent backlog, then it restarts. Nothing can bring them back")}
 # The order on the page. 16 Dec 2026 (user): one area for every command, any number of stations
 CMD_GROUPS = (("Check", ("STATUS", "GPS", "CONFIG", "GET_NUM", "UPDATE")),
               ("Change", ("STOP", "RESUME", "SET_TIME", "SET_SERVER_MODE", "SET_SERVER_2", "SERVER_2_OFF", "ADD_NUM", "DEL_NUM",
-                          "SET_OTA_SERVER", "OTA_SERVER_DEFAULT")),
-              ("Wipes the unit: one station at a time", ("SET_STN_ID", "ERASE_DATA")))
-CMD_ONE = ("SET_STN_ID", "ERASE_DATA")                      # never to several: each needs its own value, and nothing brings the records back
-CMD_SURE = ("STOP", "SET_OTA_SERVER", "SET_STN_ID", "ERASE_DATA")   # a tick that names the station, or how many
+                          "RESEND", "RESTART", "SET_OTA_SERVER", "OTA_SERVER_DEFAULT")),
+              ("Wipes the unit: one station at a time", ("SET_RF_RES", "SET_STN_ID", "ERASE_DATA")))
+CMD_ONE = ("SET_RF_RES", "SET_STN_ID", "ERASE_DATA")        # never to several: each needs its own value, and nothing brings the records back
+CMD_SURE = ("STOP", "SET_OTA_SERVER", "SET_RF_RES", "SET_STN_ID", "ERASE_DATA")   # a tick that names the station, or how many
 CMD_EXPIRES_S = 48 * 3600
 CMD_OFFERS = 8                  # given to the unit this many times at most: one it can't answer must not run every slot, or hold up the next
 CMD_KEPT = 50                   # commands kept per station
@@ -1053,13 +1058,33 @@ def change_block(s):
     return ""
 
 
+def resend_text(day, start, end):
+    """The records from start to end (quarter hours; no end: the one at start; an end before start: the next day)."""
+    try:
+        a = datetime.datetime.strptime(f"{day} {start}", "%Y-%m-%d %H:%M")
+        b = datetime.datetime.strptime(f"{day} {end or start}", "%Y-%m-%d %H:%M")
+    except ValueError:
+        return "", "Give the date and the time of the first record."
+    if b < a:
+        b += datetime.timedelta(days=1)
+    if a.minute % 15 or b.minute % 15:
+        return "", "Records are made at 00, 15, 30 and 45 minutes past the hour: give one of those times."
+    if a > datetime.datetime(1970, 1, 1) + datetime.timedelta(seconds=time.time() + 19800):
+        return "", "That time is still to come."
+    return f"RESEND {a:%Y%m%d%H%M}" + (f" {b:%Y%m%d%H%M}" if b > a else ""), ""
+
+
 def change_text(cmd, f, s):
     """(text to send, '') or ('', what is wrong with the form)."""
-    v = {k: f.get(k, "").strip() for k in ("host", "port", "path", "key", "mode", "num", "id")}
+    v = {k: f.get(k, "").strip() for k in ("host", "port", "path", "key", "mode", "num", "id", "res", "date", "from", "to")}
     host_ok = re.fullmatch(r"[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+", v["host"])
     port_ok = re.fullmatch(r"[0-9]{1,5}", v["port"] or "80") and 1 <= int(v["port"] or 80) <= 65535
-    if cmd in ("STOP", "RESUME", "GET_NUM", "SET_TIME"):
+    if cmd in ("STOP", "RESUME", "GET_NUM", "SET_TIME", "RESTART"):
         return cmd, ""
+    if cmd == "SET_RF_RES":
+        return (f"SET_RF_RES {v['res']}", "") if v["res"] in ("0.25", "0.5") else ("", "Choose the rain resolution.")
+    if cmd == "RESEND":
+        return resend_text(v["date"], v["from"], v["to"])
     if cmd == "SERVER_2_OFF":
         return "SET_SERVER_2 OFF", ""
     if cmd == "OTA_SERVER_DEFAULT":
@@ -2878,7 +2903,12 @@ def command_choice(no_sign=""):
               "SET_SERVER_MODE": "<label>Send records to<select name='mode' required><option value=''>Choose…</option><option value='0'>Server 1 only</option>"
                                  "<option value='1'>Server 2 only</option><option value='2'>Both servers</option></select></label>",
               "ADD_NUM": text("num", "Phone number", "10 digits", 14, "tel"), "DEL_NUM": text("num", "Phone number", "10 digits", 14, "tel"),
-              "SET_OTA_SERVER": server, "SET_STN_ID": text("id", "New station ID", "", 14)}
+              "SET_OTA_SERVER": server, "SET_STN_ID": text("id", "New station ID", "", 14),
+              "SET_RF_RES": "<label>Rain for one tip<select name='res' required><option value=''>Choose…</option><option value='0.5'>0.5 mm</option>"
+                            "<option value='0.25'>0.25 mm</option></select></label>",
+              "RESEND": text("date", "Date of the first record", "", 12, "date")
+                        + "<label>First record<input type='time' name='from' step='900' required></label>"
+                        + "<label>Last record (leave empty for one)<input type='time' name='to' step='900'></label>"}
     h += [f"<fieldset class='cf' data-for='{c}' hidden disabled>{x}</fieldset>" for c, x in fields.items()]
     return "".join(h)
 
