@@ -16,7 +16,7 @@ static const http_endpoint_t s_endpoints[] = {
     },
     [BIHAR_TRG] = {
         .domain = "rtdasbmsk.spatika.net",
-        .ip = "164.100.130.199",
+        .ip = "115.245.49.114", /* 7.06: the server moved here (was 164.100.130.199); used when the name fails */
         .path = "/Home/UpdateTRGData",
         .port = 8085,
         .api_key = "bmsk1234",

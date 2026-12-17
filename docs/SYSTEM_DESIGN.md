@@ -77,7 +77,7 @@ Chosen at build time with `UNIT_CFG` in `LPC1768/user_config.h`.
 | Config | Server | Payload | SD update file | Notes |
 |---|---|---|---|---|
 | `KSNDMC_TRG` (0) | `rtdas.ksndmc.net` / 117.216.42.181:80 `/trg_gprs/update_data_sit_v3` | form fields, cumulative rain | `fw_ksn_trg.hex` | Second unit 1922 (Airtel IoT SIM), test station 1001 |
-| `BIHAR_TRG` (1) | `rtdasbmsk.spatika.net` / 164.100.130.199:8085 `/Home/UpdateTRGData` | JSON, 15-min and cumulative rain | `fw_bihar.hex` | Bench station 1923, test station 1003 |
+| `BIHAR_TRG` (1) | `rtdasbmsk.spatika.net` / 115.245.49.114:8085 `/Home/UpdateTRGData` | JSON, 15-min and cumulative rain | `fw_bihar.hex` | Bench station 1923, test station 1003 |
 | `KSNDMC_TWS` (2) | `rtdas.ksndmc.net` / 117.216.42.181:80 `/tws_gprs/update_tws_data_v3` | form fields, temp, humidity, wind | `fw_ksn_tws.hex` | No rain total; no fill of slots not measured. Test station 1002 |
 
 The LPC845 firmware (`ctrl.hex`, called `sensor.hex` before v6.9.26) is the same for all three.
