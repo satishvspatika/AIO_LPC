@@ -952,7 +952,7 @@ CMD_GROUPS = (("Check", ("STATUS", "GPS", "CONFIG", "GET_NUM", "UPDATE")),
                           "SET_OTA_SERVER", "OTA_SERVER_DEFAULT")),
               ("Wipes the unit: one station at a time", ("SET_STN_ID", "ERASE_DATA")))
 CMD_ONE = ("SET_STN_ID", "ERASE_DATA")                      # never to several: each needs its own value, and nothing brings the records back
-CMD_SURE = ("STOP", "SET_OTA_SERVER", "SET_STN_ID")         # a tick that names how many stations
+CMD_SURE = ("STOP", "SET_OTA_SERVER", "SET_STN_ID", "ERASE_DATA")   # a tick that names the station, or how many
 CMD_EXPIRES_S = 48 * 3600
 CMD_OFFERS = 8                  # given to the unit this many times at most: one it can't answer must not run every slot, or hold up the next
 CMD_KEPT = 50                   # commands kept per station
@@ -1088,9 +1088,8 @@ def change_text(cmd, f, s):
         ok = re.fullmatch(r"[0-9]{1,%d}" % digits, v["id"]) and int(v["id"])
         return (f"SET_STN_ID {v['id']}", "") if ok else ("", f"The station ID is 1 to {digits} digits, not all 0.")
     if cmd == "ERASE_DATA":
-        own = re.sub(r"[^0-9]", "", s["shown_id"])
-        ok = re.fullmatch(r"[0-9]{1,8}", v["id"]) and own and int(v["id"]) == int(own)
-        return (f"ERASE_DATA {int(own)}", "") if ok else ("", "Not erased: type this station's own number to confirm.")
+        own = re.sub(r"[^0-9]", "", sid(s))     # the unit checks that this is its own number
+        return (f"ERASE_DATA {int(own)}", "") if own and len(own) <= 8 else ("", "Not erased: this station has no number.")
     return "", "No such command."
 
 
@@ -2826,7 +2825,7 @@ function state(keep){
   if(!keep)sure.checked=false;
   sure.value=n;
   $('csurebox').hidden=!(opt().sure&&n);
-  $('csuretext').textContent='Yes: '+(cmd?sel.options[sel.selectedIndex].text:'')+' on '+plural(n);
+  $('csuretext').textContent='Yes: '+(cmd?sel.options[sel.selectedIndex].text:'')+' on '+(n===1?names[0]:plural(n));
   go.disabled=!cmd||!n||(!!opt().sure&&!sure.checked);
   go.textContent=cmd==='ERASE_DATA'&&n?'Erase all data on '+names[0]:fixed?'Send':n?'Send to '+plural(n):'Send';
   go.classList.toggle('danger',!!opt().one);
@@ -2879,8 +2878,7 @@ def command_choice(no_sign=""):
               "SET_SERVER_MODE": "<label>Send records to<select name='mode' required><option value=''>Choose…</option><option value='0'>Server 1 only</option>"
                                  "<option value='1'>Server 2 only</option><option value='2'>Both servers</option></select></label>",
               "ADD_NUM": text("num", "Phone number", "10 digits", 14, "tel"), "DEL_NUM": text("num", "Phone number", "10 digits", 14, "tel"),
-              "SET_OTA_SERVER": server, "SET_STN_ID": text("id", "New station ID", "", 14),
-              "ERASE_DATA": text("id", "Type the station's ID to confirm", "", 14)}
+              "SET_OTA_SERVER": server, "SET_STN_ID": text("id", "New station ID", "", 14)}
     h += [f"<fieldset class='cf' data-for='{c}' hidden disabled>{x}</fieldset>" for c, x in fields.items()]
     return "".join(h)
 

@@ -44,7 +44,7 @@ The health app (port 80, 8000) and the BIH dashboard (port 5001) are separate an
 - **Commands** (16 Dec 2026, AIO9 ESP32 7.06 on; LPC later): one form for every command: choose it, tick the stations (find,
   type and firmware filters), Send. Checks (status, location, settings, office numbers, update check) and changes (stop/resume,
   clock, servers, office numbers, office server) go to any number of stations; stop and office server ask for a tick that
-  names how many. Change station ID and Erase all data go to one station at a time. A station's page has the same form for
+  names how many. Change station ID and Erase all data go to one station at a time, with a tick that names it. A station's page has the same form for
   that station. Sent commands: one line per Send, opened for its stations; Waiting/Failed and station filters.
   A unit asks once an hour, after its record, and in each of the next 4 slots after a command or a SEND STATUS.
 - **Signing**: the link to the units is plain HTTP, so commands that change something (and the office number list) are signed:
