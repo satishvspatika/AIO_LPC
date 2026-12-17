@@ -938,11 +938,14 @@ COMMANDS = {"STATUS": ("Get status", "Battery, signal, records waiting, faults a
             "CONFIG": ("Get settings", "Servers, sending mode and firmware build"),
             "UPDATE": ("Check for update now", "The unit looks for its firmware update in the same slot, not at its next twice-a-day check")}
 CMD_FIELDS = ("hs", "bv", "sv", "sig", "net", "op", "q", "sd", "rst", "wdt", "clk", "pon", "gps", "sens", "last", "now",
-              "img", "unit", "mode", "s2", "srv", "nums", "stop", "fix")
+              "img", "unit", "mode", "s1", "s1t", "s2", "srv", "nums", "stop", "fix")
 # name: (title, what it does)
 CHANGES = {"STOP": ("Stop sending", "Records made while stopped stay on the unit and are not sent later, also not after Resume, unless you use Send records again. It still answers here and by SMS"),
            "RESUME": ("Resume sending", "Sends new records again from its next slot. For those made while it was stopped, use Send records again"),
            "SET_TIME": ("Set the clock", "To this server's time (India)"),
+           "SET_SERVER_1": ("Set server 1", "The main server, for when it moves. The unit tries the new one with its next record. If that one does not store it, the "
+                            "record goes to the old server at once, and after 4 such slots the unit stays with the old one. Get settings shows how it went"),
+           "SERVER_1_DEFAULT": ("Built-in server 1", "Back to the main server in its firmware"),
            "SET_SERVER_2": ("Set server 2", "Where a second copy of each record goes"),
            "SERVER_2_OFF": ("Server 2 off", "Forgets server 2; the unit sends to server 1 only"),
            "SET_SERVER_MODE": ("Choose servers", "Which servers get the records"),
@@ -959,11 +962,11 @@ CHANGES = {"STOP": ("Stop sending", "Records made while stopped stay on the unit
            "ERASE_DATA": ("Erase all data", "Wipes the unit's records and unsent backlog, then it restarts. Nothing can bring them back")}
 # The order on the page. 16 Dec 2026 (user): one area for every command, any number of stations
 CMD_GROUPS = (("Check", ("STATUS", "GPS", "CONFIG", "GET_NUM", "UPDATE")),
-              ("Change", ("STOP", "RESUME", "SET_TIME", "SET_SERVER_MODE", "SET_SERVER_2", "SERVER_2_OFF", "ADD_NUM", "DEL_NUM",
+              ("Change", ("STOP", "RESUME", "SET_TIME", "SET_SERVER_1", "SERVER_1_DEFAULT", "SET_SERVER_MODE", "SET_SERVER_2", "SERVER_2_OFF", "ADD_NUM", "DEL_NUM",
                           "RESEND", "RESTART", "SET_OTA_SERVER", "OTA_SERVER_DEFAULT")),
               ("Wipes the unit: one station at a time", ("SET_RF_RES", "SET_STN_ID", "ERASE_DATA")))
 CMD_ONE = ("SET_RF_RES", "SET_STN_ID", "ERASE_DATA")        # never to several: each needs its own value, and nothing brings the records back
-CMD_SURE = ("STOP", "SET_OTA_SERVER", "SET_RF_RES", "SET_STN_ID", "ERASE_DATA")   # a tick that names the station, or how many
+CMD_SURE = ("STOP", "SET_SERVER_1", "SET_OTA_SERVER", "SET_RF_RES", "SET_STN_ID", "ERASE_DATA")   # a tick that names the station, or how many
 CMD_EXPIRES_S = 48 * 3600
 CMD_OFFERS = 8                  # given to the unit this many times at most: one it can't answer must not run every slot, or hold up the next
 CMD_KEPT = 50                   # commands kept per station
@@ -1091,20 +1094,23 @@ def change_text(cmd, f, s):
         return (f"SET_RF_RES {v['res']}", "") if v["res"] in ("0.25", "0.5") else ("", "Choose the rain resolution.")
     if cmd == "RESEND":
         return resend_text(v["date"], v["from"], v["to"])
+    if cmd == "SERVER_1_DEFAULT":
+        return "SET_SERVER_1 OFF", ""
     if cmd == "SERVER_2_OFF":
         return "SET_SERVER_2 OFF", ""
     if cmd == "OTA_SERVER_DEFAULT":
         return "SET_OTA_SERVER OFF", ""
-    if cmd == "SET_SERVER_2":
+    if cmd in ("SET_SERVER_1", "SET_SERVER_2"):
+        name = f"Server {cmd[-1]}"
         if not host_ok or len(v["host"]) > 60:
-            return "", "Server 2: give a host name or address, without http://."
+            return "", f"{name}: give a host name or address, without http://."
         if not port_ok:
-            return "", "Server 2: the port is 1 to 65535."
-        if not re.fullmatch(r"/[A-Za-z0-9._~/?&=%+-]{0,60}", v["path"]):
-            return "", "Server 2: the path starts with / and has at most 61 characters."
+            return "", f"{name}: the port is 1 to 65535."
+        if not (cmd == "SET_SERVER_1" and not v["path"]) and not re.fullmatch(r"/[A-Za-z0-9._~/?&=%+-]{0,60}", v["path"]):
+            return "", f"{name}: the path starts with / and has at most 61 characters."
         if not re.fullmatch(r"[A-Za-z0-9._-]{0,14}", v["key"]):
-            return "", "Server 2: the key has at most 14 letters, digits, dots, hyphens or underscores."
-        return f"SET_SERVER_2 host={v['host']};port={v['port'] or 80};path={v['path']}" + (f";key={v['key']}" if v["key"] else ""), ""
+            return "", f"{name}: the key has at most 14 letters, digits, dots, hyphens or underscores."
+        return f"{cmd} host={v['host']};port={v['port'] or 80}" + (f";path={v['path']}" if v["path"] else "") + (f";key={v['key']}" if v["key"] else ""), ""
     if cmd == "SET_SERVER_MODE":
         return (f"SET_SERVER_MODE {v['mode']}", "") if v["mode"] in ("0", "1", "2") else ("", "Choose which servers.")
     if cmd in ("ADD_NUM", "DEL_NUM"):
@@ -2662,7 +2668,8 @@ def command_reply(c):
                                               " <span class='mute'>the saved one: the network gave none now</span>")
     if c["cmd"] == "CONFIG":
         mode = {"0": "server 1 only", "1": "server 2 only", "2": "both servers"}.get(d.get("mode", ""), d.get("mode", ""))
-        bits = [("Sends to", mode), ("Server 2", d.get("s2") or "none"), ("Office server", d.get("srv")),
+        trial = {"1": " (new, on trial)", "2": " (set from the office)", "3": " (the new one was given up)"}.get(d.get("s1t", ""), "")
+        bits = [("Sends to", mode), ("Server 1", d["s1"] + trial if d.get("s1") else ""), ("Server 2", d.get("s2") or "none"), ("Office server", d.get("srv")),
                 ("SMS office numbers", d.get("nums")), ("Build", d.get("img")), ("Unit", (d.get("unit") or "").strip())]
         out = ", ".join(f"<span class='mute'>{k}</span> {esc(v)}" for k, v in bits if v)
         return out + (", <span class='badt'>sending stopped by SMS</span>" if d.get("stop") == "1" else "")
@@ -2698,7 +2705,7 @@ def change_detail(c):
         return ""
     if c["cmd"] == "SET_SERVER_MODE":
         v = {"0": "Server 1 only", "1": "Server 2 only", "2": "Both servers"}.get(v, v)
-    elif c["cmd"] == "SET_SERVER_2":
+    elif c["cmd"] in ("SET_SERVER_1", "SET_SERVER_2"):
         d = dict(x.split("=", 1) for x in v.split(";") if "=" in x)
         v = f"{d.get('host', '')}:{d.get('port', '')}{d.get('path', '')}" + (", with a key" if d.get("key") else "")
     elif c["cmd"] == "SET_OTA_SERVER":
@@ -2905,7 +2912,9 @@ def command_choice(no_sign=""):
         return (f"<label>{esc(label)}<input type='{kind}' name='{name}' placeholder='{esc(hint)}' size='{size}' autocomplete='off'"
                 f"{' required' if need else ''}></label>")
     server = text("host", "Host name or IP", "server.example.com", 24) + text("port", "Port", "80", 6, need=False)
-    fields = {"SET_SERVER_2": server + text("path", "Path", "/api/data", 20) + text("key", "Key, if any", "", 14, need=False),
+    fields = {"SET_SERVER_1": text("host", "Host name or IP", "server.example.com", 24) + text("port", "Port (80 if empty)", "80", 6, need=False)
+                              + text("path", "Path, if it changes", "", 20, need=False) + text("key", "Key, if it changes", "", 14, need=False),
+              "SET_SERVER_2": server + text("path", "Path", "/api/data", 20) + text("key", "Key, if any", "", 14, need=False),
               "SET_SERVER_MODE": "<label>Send records to<select name='mode' required><option value=''>Choose…</option><option value='0'>Server 1 only</option>"
                                  "<option value='1'>Server 2 only</option><option value='2'>Both servers</option></select></label>",
               "ADD_NUM": text("num", "Phone number", "10 digits", 14, "tel"), "DEL_NUM": text("num", "Phone number", "10 digits", 14, "tel"),
