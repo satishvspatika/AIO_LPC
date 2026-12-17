@@ -109,6 +109,9 @@ def type_label(profile):
     return t.split(" · ", 1)[-1] if profile in DWLR_TYPES else t
 ESP_MAX_IMAGE = 0x1B0000        # the 8 MB layout's app slot (the unit checks its own slot size too)
 MAX_UPLOAD = 2 * 1024 * 1024
+MAX_FORM = 64 * 1024            # any other form
+MAX_STATIONS = 5000             # a check-in needs no login: made-up numbers must not fill the disk
+HEALTH_KEPT = 1500              # health reports kept per station (two a day for 400 days, and some over)
 MAX_PIECE = 4096                # LPC units ask for 1 KB; ESP32 units for up to 4 KB
 # Why a unit gave an image up (e= with s=3; DWLR-D15-S.26, AIO9 6.61, LPC v6.9.64). {old}: what it runs now.
 FAIL_WHY = {
@@ -654,7 +657,7 @@ HS_CODES = {   # health code: (class, plain text, what to do); a code not listed
     "RADAR_NOECHO": ("bad", "Radar gets no echo", "No water-level reading for an hour or more. Check the radar points at the water, nothing blocks it, and its cable."),
     "RAIN_RESET": ("wait", "Rain counter restarted", "Seen after a power cut or firmware change; the day's total is kept. Look only if it repeats."),
     "NO_GPS": ("wait", "No location yet", "The unit has not got a location fix. Use SEND GPS on the keypad once it has signal."),
-    "STOPPED": ("wait", "Live sending stopped", "Sending was stopped on purpose (VARSHA STOP). Send VARSHA START when it should report again."),
+    "STOPPED": ("wait", "Live sending stopped", "Sending was stopped on purpose. When it should report again: Resume sending on the Commands page, or SMS VARSHA RESUME."),
 }
 IGNORED_HS = {"OK", "", "WDOG", "CRASH"}   # restarts have rules of their own
 
@@ -731,7 +734,8 @@ def store_health(con, key, q, now):
     data = json.dumps(h, separators=(",", ":"))
     con.execute("INSERT INTO health (key, at, data) VALUES (?,?,?)", (key, now, data))
     con.execute("UPDATE stations SET health=?, health_at=? WHERE key=?", (data, now, key))
-    con.execute("DELETE FROM health WHERE key=? AND at < ?", (key, now - 400 * 86400))
+    con.execute("DELETE FROM health WHERE key=? AND (at < ? OR id <= (SELECT id FROM health WHERE key=? ORDER BY id DESC LIMIT 1 OFFSET ?))",
+                (key, now - 400 * 86400, key, HEALTH_KEPT))
 
 
 # ---------------------------------------------------------------- SEND STATUS on the unit (k=1)
@@ -788,6 +792,8 @@ def unit_check(q, ip):
         keypad = q.get("k") == "1"
         if keypad and "w" not in q:
             wait = prev_wait            # the keypad check does not say: keep what the slot check said
+        if st is None and (profile not in TYPES or con.execute("SELECT COUNT(*) FROM stations").fetchone()[0] >= MAX_STATIONS):
+            return "OTA NONE\n"
         if st is None:
             con.execute("INSERT INTO stations (key, shown_id, profile, version, running_crc, unit_status, tried_crc,"
                         " last_seen, last_ip, wait) VALUES (?,?,?,?,?,?,?,?,?,?)",
@@ -1200,7 +1206,7 @@ def unit_piece(q):
         off, n = int(q.get("o", "")), int(q.get("n", ""))
     except ValueError:
         return 400, b"OTA BAD\n"
-    if not re.fullmatch(r"[0-9A-F]{8}", file_crc) or off < 0 or n < 1 or n > MAX_PIECE:
+    if not re.fullmatch(r"[0-9A-F]{8}", file_crc) or not 0 <= off <= MAX_UPLOAD or n < 1 or n > MAX_PIECE:
         return 400, b"OTA BAD\n"
     img = None
     with db() as con:
@@ -3333,7 +3339,7 @@ def parse_multipart(ctype, body):
             data = data[:-2]
         name = re.search(rb'name="([^"]*)"', head)
         if name:
-            parts[name.group(1).decode()] = data
+            parts[name.group(1).decode("utf-8", "replace")] = data
     return parts
 
 
@@ -3369,6 +3375,11 @@ def do_upload(parts):
             "Nobody gets it yet: send it from the Stations tab."), (None if profile == CTRL_PROFILE else profile)
 
 
+def is_id(v):
+    """A row number from a form (isdigit() alone also takes other scripts' digits, and numbers too big for SQLite)."""
+    return re.fullmatch(r"[0-9]{1,12}", v) is not None
+
+
 def do_send(f, stn_keys):
     if f.get("act") == "stop":                       # "Stop updates for ticked stations"
         stopped = []
@@ -3384,7 +3395,7 @@ def do_send(f, stn_keys):
             return "Nothing stopped: tick at least one station."
         return (f"Updates stopped for {', '.join(stopped)}. A station already on trial or installing keeps that firmware; "
                 "choose a build on its page to update it again.")
-    if not f.get("build", "").isdigit():
+    if not is_id(f.get("build", "")):
         return "No firmware chosen."
     build_id = int(f["build"])
     all_type = f.get("all") == "1"
@@ -3476,14 +3487,17 @@ class Handler(BaseHTTPRequestHandler):
         return None
 
     def form(self):
-        """Returns (first value of each field, all values of each field), or (None, None) if too large."""
-        length = int(self.headers.get("Content-Length", "0") or 0)
-        if length > MAX_UPLOAD:
+        """Returns (first value of each field, all values of each field), or (None, None) if too large or no length.
+        Only a firmware upload by somebody logged in may be big (17 Dec 2026: anybody could make the server read 2 MB,
+        or wait, with a length below 0)."""
+        upload = urlparse(self.path).path == "/upload" and self.session() is not None
+        length = self.headers.get("Content-Length") or "0"
+        if not re.fullmatch(r"[0-9]{1,9}", length) or int(length) > (MAX_UPLOAD if upload else MAX_FORM):
             return None, None
-        body = self.rfile.read(length)
+        body = self.rfile.read(int(length))
         ctype = self.headers.get("Content-Type", "")
         if ctype.startswith("multipart/form-data"):
-            return parse_multipart(ctype, body), {}
+            return (parse_multipart(ctype, body) if upload else {}), {}
         lists = parse_qs(body.decode("utf-8", "replace"))
         return {k: v[0] for k, v in lists.items()}, lists
 
@@ -3526,9 +3540,11 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         url = urlparse(self.path)
         if url.path.startswith("/lpc/"):
+            self.close_connection = True     # its body is not read: it must not be taken for the next request
             return self.send(404, b"OTA BAD\n", "text/plain")
         f, lists = self.form()
         if f is None:
+            self.close_connection = True
             return self.send(413, page("Too large", "<div class='card'>File too large. <a href='/'>Back</a></div>"))
         if url.path == "/login":
             ip = self.client_ip()
@@ -3563,7 +3579,7 @@ class Handler(BaseHTTPRequestHandler):
             message = cancel_commands(f)
         elif url.path == "/station":
             target = f.get("target", "type")
-            if target in ("type", "hold") or target.isdigit():
+            if target in ("type", "hold") or is_id(target):
                 with _db_lock, db() as con:
                     st = con.execute("SELECT * FROM stations WHERE key=?", (f.get("key", ""),)).fetchone()
                     if st:
@@ -3598,7 +3614,7 @@ class Handler(BaseHTTPRequestHandler):
                     f = {"back": f"/?tab=stations&type={st['profile']}"}
         elif url.path == "/station/ctrl":
             target = f.get("target", "")
-            if target == "" or target.isdigit():
+            if target == "" or is_id(target):
                 with _db_lock, db() as con:
                     st = con.execute("SELECT * FROM stations WHERE key=?", (f.get("key", ""),)).fetchone()
                     if st:
@@ -3616,7 +3632,7 @@ class Handler(BaseHTTPRequestHandler):
                                 (key, own_id(key, stn), int(f["profile"])))
                 message = f"Station {stn} added."
         elif url.path == "/type":
-            if f.get("profile", "") in TYPE_KEYS and (f.get("build", "") == "" or f.get("build", "").isdigit()):
+            if f.get("profile", "") in TYPE_KEYS and (f.get("build", "") == "" or is_id(f["build"])):
                 with _db_lock, db() as con:
                     build = int(f["build"]) if f.get("build") else None
                     con.execute("INSERT INTO type_targets (profile, build_id) VALUES (?,?) "
@@ -3627,7 +3643,7 @@ class Handler(BaseHTTPRequestHandler):
                                f"Whole-type update stopped for {TYPES[int(f['profile'])]}.")
         elif url.path == "/build/delete":
             tab = "firmware"
-            if f.get("id", "").isdigit():
+            if is_id(f.get("id", "")):
                 build_id = int(f["id"])
                 with _db_lock, db() as con:
                     b = con.execute("SELECT profile FROM builds WHERE id=?", (build_id,)).fetchone()
