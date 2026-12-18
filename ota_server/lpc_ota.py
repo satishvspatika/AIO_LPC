@@ -433,6 +433,13 @@ def init_db():
         # poll_sg: its last question could take signed commands (it carried a random number, z=)
         if "poll_sg" not in cols:
             con.execute("ALTER TABLE stations ADD COLUMN poll_sg INTEGER DEFAULT 0")
+        # 18 Dec 2026 (user): the unit's SIM (ICCID, AIO9 7.07 sim=) and mobile number (mob= or the SIM_NUMBER answer,
+        # or typed in on the station page); mobile_src: SIM, USSD, unit (kept by the unit) or typed
+        if "iccid" not in cols:
+            con.execute("ALTER TABLE stations ADD COLUMN iccid TEXT DEFAULT ''")
+            con.execute("ALTER TABLE stations ADD COLUMN mobile TEXT DEFAULT ''")
+            con.execute("ALTER TABLE stations ADD COLUMN mobile_src TEXT DEFAULT ''")
+            con.execute("ALTER TABLE stations ADD COLUMN mobile_at INTEGER DEFAULT 0")
         con.execute("CREATE TABLE IF NOT EXISTS commands (id INTEGER PRIMARY KEY AUTOINCREMENT, key TEXT, cmd TEXT, at INTEGER,"
                     " sent_at INTEGER DEFAULT 0, sends INTEGER DEFAULT 0, done_at INTEGER DEFAULT 0,"
                     " state TEXT DEFAULT 'wait', reply TEXT DEFAULT '')")
@@ -731,7 +738,35 @@ ESP_HEALTH_RULES = ([r for r in HEALTH_RULES if r[0] not in ("bv", "bmin", "bn",
                     + ESP_BATTERY_RULES)
 
 
+MOBILE_RE = re.compile(r"[0-9]{10}|[0-9]{13}")       # Indian mobile, or 13-digit M2M
+ICCID_RE = re.compile(r"[0-9]{18,22}")
+MOBILE_FROM = {"SIM": "read from the SIM", "USSD": "asked of the network (USSD)", "unit": "reported by the unit", "typed": "typed in here"}
+
+
+def note_sim(con, key, iccid, mob, src, now):
+    """18 Dec 2026: what the unit says about its SIM. A new ICCID (SIM swapped) clears a number that came with the old one."""
+    st = con.execute("SELECT shown_id, profile, iccid, mobile FROM stations WHERE key=?", (key,)).fetchone()
+    if st is None:
+        return
+    iccid = iccid if ICCID_RE.fullmatch(iccid or "") else ""
+    mob = mob if MOBILE_RE.fullmatch(mob or "") else ""
+    if iccid and iccid != (st["iccid"] or ""):
+        if st["iccid"]:
+            add_event(con, st["shown_id"], f"SIM changed: ICCID {st['iccid']} is now {iccid}"
+                      + (f"; mobile number {st['mobile']} cleared (it was the old SIM's)" if st["mobile"] and not mob else ""), st["profile"])
+            if not mob:
+                con.execute("UPDATE stations SET mobile='', mobile_src='', mobile_at=0 WHERE key=?", (key,))
+        con.execute("UPDATE stations SET iccid=? WHERE key=?", (iccid, key))
+    if mob and mob != (st["mobile"] or ""):
+        add_event(con, st["shown_id"], f"Mobile number {mob} ({MOBILE_FROM.get(src, src)})", st["profile"])
+        con.execute("UPDATE stations SET mobile=?, mobile_src=?, mobile_at=? WHERE key=?", (mob, src, now, key))
+    elif mob:
+        con.execute("UPDATE stations SET mobile_at=? WHERE key=?", (now, key))   # the same number again: confirmed
+
+
 def store_health(con, key, q, now):
+    if "sim" in q or "mob" in q:
+        note_sim(con, key, q.get("sim", ""), q.get("mob", ""), "unit", now)
     h = {k: q[k] for k, _, _ in HEALTH_FIELDS if k in q and HEALTH_VALUE.fullmatch(q[k])}
     if not h:
         return
@@ -947,7 +982,7 @@ COMMANDS = {"STATUS": ("Get status", "Battery, signal, records waiting, faults a
             "GPS": ("Get location", "A fresh location from the network (takes the unit a minute or two)"),
             "CONFIG": ("Get settings", "Servers, sending mode and firmware build"),
             "UPDATE": ("Check for update now", "The unit looks for its firmware update in the same slot, not at its next twice-a-day check")}
-CMD_FIELDS = ("hs", "bv", "sv", "sig", "net", "op", "q", "sd", "rst", "wdt", "clk", "pon", "gps", "sens", "last", "now",
+CMD_FIELDS = ("hs", "bv", "sv", "sig", "net", "op", "q", "sd", "rst", "wdt", "clk", "pon", "gps", "sens", "last", "now", "sim", "mob",
               "img", "unit", "mode", "s1", "s1t", "s2", "srv", "nums", "stop", "fix")
 # name: (title, what it does)
 CHANGES = {"STOP": ("Stop sending", "Records made while stopped stay on the unit and are not sent later, also not after Resume, unless you use Send records again. It still answers here and by SMS"),
@@ -967,11 +1002,15 @@ CHANGES = {"STOP": ("Stop sending", "Records made while stopped stay on the unit
            "RESEND": ("Send records again", "The unit's stored records of one time, or from one time to another (24 hours at most). The server may get some twice, "
                       "with the same values. Slots without a reading are left out"),
            "RESTART": ("Restart the unit", "After it has answered. Settings and records are kept"),
+           "SIM_NUMBER": ("Find SIM number and test SMS", "The unit reads its own mobile number from its SIM, or asks the network with the USSD code you give, "
+                          "and sends a test SMS to the office number you give (one of its own office numbers). The number goes on the station's page. "
+                          "Give a USSD code only if you have checked it on a phone with the same kind of SIM (BSNL or Airtel); at most 3 USSD tries a day. "
+                          "Firmware 7.07 from 18 Dec on; older units answer that they don't know it"),
            "SET_RF_RES": ("Set rain resolution", "Wipes the unit's records and unsent backlog, then it restarts, as on the keypad. Nothing happens if it is set so already"),
            "SET_STN_ID": ("Change station ID", "Wipes the unit's records and unsent backlog. It comes back here as a new station"),
            "ERASE_DATA": ("Erase all data", "Wipes the unit's records and unsent backlog, then it restarts. Nothing can bring them back")}
 # The order on the page. 16 Dec 2026 (user): one area for every command, any number of stations
-CMD_GROUPS = (("Check", ("STATUS", "GPS", "CONFIG", "GET_NUM", "UPDATE")),
+CMD_GROUPS = (("Check", ("STATUS", "GPS", "CONFIG", "GET_NUM", "UPDATE", "SIM_NUMBER")),
               ("Change", ("STOP", "RESUME", "SET_TIME", "SET_SERVER_1", "SERVER_1_DEFAULT", "SET_SERVER_MODE", "SET_SERVER_2", "SERVER_2_OFF", "ADD_NUM", "DEL_NUM",
                           "RESEND", "RESTART", "SET_OTA_SERVER", "OTA_SERVER_DEFAULT")),
               ("Wipes the unit: one station at a time", ("SET_RF_RES", "SET_STN_ID", "ERASE_DATA")))
@@ -1026,6 +1065,8 @@ def unit_cmd(q):
         con.execute("UPDATE stations SET poll_at=?, poll_ver=?, poll_sg=? WHERE key=?", (now, ver, 1 if z else 0, key))
         bad_ok = q.get("r") != "BADSIG" or not (q_ok or "gb" in q) or (
             CMD_KEY and hmac.compare_digest(q.get("gb", ""), cmd_sign(f"AIO9BAD1|{q.get('a', '')}")[:32]))
+        if q_ok and ("sim" in q or "mob" in q):
+            note_sim(con, key, q.get("sim", ""), q.get("mob", ""), "unit", now)
         if re.fullmatch(r"[0-9]{1,12}", q.get("a", "")) and "g" not in q and bad_ok:
             reply = {k: q[k] for k in CMD_FIELDS if k in q and HEALTH_VALUE.fullmatch(q[k])}
             # a signed command is done only by a signed answer
@@ -1064,6 +1105,11 @@ def change_answer(con, q, now):
         return
     con.execute("UPDATE commands SET state=?, done_at=?, reply=? WHERE id=?",
                 ("done" if q["r"] == "OK" else "failed", now, json.dumps({"m": m}), c["id"]))
+    if c["cmd"] == "SIM_NUMBER":       # "SIM 9480012345 (SIM|USSD|KEPT) ICCID 8991..."
+        num = re.search(r"\bSIM ([0-9]{10}|[0-9]{13}) \((SIM|USSD|KEPT)\)", m)
+        icc = re.search(r"\bICCID ([0-9]{18,22})\b", m)
+        note_sim(con, c["key"], icc.group(1) if icc else "", num.group(1) if num else "",
+                 {"KEPT": "unit"}.get(num.group(2), num.group(2)) if num else "", now)
     st = con.execute("SELECT shown_id, profile FROM stations WHERE key=?", (c["key"],)).fetchone()
     if st:
         add_event(con, st["shown_id"], f"Office command {CHANGES.get(c['cmd'], (c['cmd'],))[0]}: {m}", st["profile"])
@@ -1108,7 +1154,7 @@ def resend_text(day, start, end):
 
 def change_text(cmd, f, s):
     """(text to send, '') or ('', what is wrong with the form)."""
-    v = {k: f.get(k, "").strip() for k in ("host", "port", "path", "key", "mode", "num", "id", "res", "date", "from", "to")}
+    v = {k: f.get(k, "").strip() for k in ("host", "port", "path", "key", "mode", "num", "id", "res", "date", "from", "to", "ussd")}
     host_ok = re.fullmatch(r"[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+", v["host"])
     port_ok = re.fullmatch(r"[0-9]{1,5}", v["port"] or "80") and 1 <= int(v["port"] or 80) <= 65535
     if cmd in ("STOP", "RESUME", "GET_NUM", "SET_TIME", "RESTART"):
@@ -1136,6 +1182,13 @@ def change_text(cmd, f, s):
         return f"{cmd} host={v['host']};port={v['port'] or 80}" + (f";path={v['path']}" if v["path"] else "") + (f";key={v['key']}" if v["key"] else ""), ""
     if cmd == "SET_SERVER_MODE":
         return (f"SET_SERVER_MODE {v['mode']}", "") if v["mode"] in ("0", "1", "2") else ("", "Choose which servers.")
+    if cmd == "SIM_NUMBER":
+        n = re.sub(r"[ +-]", "", v["num"])
+        if n and not re.fullmatch(r"[0-9]{10,13}", n):
+            return "", "Office number for the test SMS: 10 digits, or leave it empty."
+        if v["ussd"] and not re.fullmatch(r"[*#][0-9*#]{1,18}#", v["ussd"]):
+            return "", "USSD code: starts with * or #, ends with #, only digits, * and # (like *1#). Or leave it empty."
+        return " ".join(x for x in ("SIM_NUMBER", n[-10:] if n else "", v["ussd"]) if x), ""
     if cmd in ("ADD_NUM", "DEL_NUM"):
         n = re.sub(r"[ +-]", "", v["num"])
         return (f"{cmd} {n[-10:]}", "") if re.fullmatch(r"[0-9]{10,13}", n) else ("", "Give the 10-digit phone number.")
@@ -1714,7 +1767,7 @@ def page(title, body, tab=None, message="", script="", ptype=None, type_bar_show
             "<button type='button' data-t='auto' title='Follow this computer or phone'>Auto</button>"
             "<button type='button' data-t='light'>Light</button><button type='button' data-t='dark'>Dark</button></span>"
             "<form class='find' method='get' action='/find' role='search'><input name='q' placeholder='Find a station'"
-            " aria-label='Find a station' size='14' maxlength='12'></form>"
+            " aria-label='Find a station' size='14' maxlength='22'></form>"
             f"<a class='out{' on' if tab == 'commands' else ''}' href='/?tab=commands'>Commands</a>"
             f"<a class='out{' on' if tab == 'password' else ''}' href='/?tab=password'>Password</a>"
             "<form method='post' action='/logout' style='margin:0'><button class='out plain'>Log out</button></form>"
@@ -2797,6 +2850,8 @@ def command_reply(c):
         out.append(f"{esc(d['q'])} record{'' if d['q'] == '1' else 's'} waiting")
     if d.get("sd"):
         out.append("SD card " + fmt_health("sd", d["sd"]))
+    if d.get("mob"):
+        out.append(f"mobile {esc(d['mob'])}")
     if d.get("sens"):
         out.append(f"sensors {esc(d['sens'])}")
     for k, n in (("rst", "fault restarts"), ("wdt", "watchdog restarts"), ("pon", "power-ons")):
@@ -3028,6 +3083,8 @@ def command_choice(no_sign=""):
               "SET_SERVER_2": server + text("path", "Path", "/api/data", 20) + text("key", "Key, if any", "", 14, need=False),
               "SET_SERVER_MODE": "<label>Send records to<select name='mode' required><option value=''>Choose…</option><option value='0'>Server 1 only</option>"
                                  "<option value='1'>Server 2 only</option><option value='2'>Both servers</option></select></label>",
+              "SIM_NUMBER": text("num", "Office number for the test SMS (one of the unit's)", "10 digits", 14, "tel", need=False)
+                            + text("ussd", "USSD code, only if checked on a phone", "like *1#", 10, need=False),
               "ADD_NUM": text("num", "Phone number", "10 digits", 14, "tel"), "DEL_NUM": text("num", "Phone number", "10 digits", 14, "tel"),
               "SET_OTA_SERVER": server, "SET_STN_ID": text("id", "New station ID", "", 14),
               "SET_RF_RES": "<label>Rain for one tip<select name='res' required><option value=''>Choose…</option><option value='0.5'>0.5 mm</option>"
@@ -3097,6 +3154,20 @@ def commands_tab():
     return "".join(h), commands_script()
 
 
+def mobile_rows(s):
+    """18 Dec 2026 (user): the unit's mobile number and SIM, and a box to type the number when the unit can't find it."""
+    if s["mobile"]:
+        num = (f"<b>{esc(s['mobile'])}</b> <span class='mute'>{esc(MOBILE_FROM.get(s['mobile_src'], s['mobile_src']))}"
+               f"{', ' + esc(when(s['mobile_at'])) if s['mobile_at'] else ''}</span>")
+    else:
+        num = "<span class='mute'>not known: use Find SIM number and test SMS, or type it here</span>"
+    form = (f"<form method='post' action='/station/mobile' class='row' style='gap:8px;margin-top:6px'>"
+            f"<input type='hidden' name='key' value='{esc(s['key'])}'><input name='mobile' type='tel' size='14' maxlength='16' "
+            f"placeholder='10 or 13 digits' aria-label='Mobile number' autocomplete='off'><button class='plain'>Save</button></form>")
+    return (f"<div><span>Mobile number</span><span>{num}{form}</span></div>"
+            f"<div><span>SIM (ICCID)</span><span class='crc'>{esc(s['iccid']) or '<span class=mute>not reported yet (firmware 7.07 on)</span>'}</span></div>")
+
+
 def station_page(key, message=""):
     with db() as con:
         s = con.execute("SELECT * FROM stations WHERE key=?", (key,)).fetchone()
@@ -3141,6 +3212,7 @@ def station_page(key, message=""):
              (f"<div><span>Last SEND STATUS on the unit</span><span>{esc(when(s['kp_at']))}"
                 + (f"<br><span class='mute'>{esc(keypad_text(json.loads(s['kp'] or '{}')))}</span>" if s["kp"] else "")
                 + "</span></div>" if s["kp_at"] else "")
+             + mobile_rows(s)
              + f"<div><span>From address</span><span class='crc'>{esc(s['last_ip'])}</span></div></div></div>")
 
     if s["profile"] in ESP_TYPES and s["profile"] not in DWLR_TYPES:
@@ -3414,12 +3486,14 @@ def home_list(show, stations, st_builds):
 
 def find_page(q):
     """18 Dec 2026: the station search in the top bar, over every type."""
-    q = re.sub(r"[^0-9A-Za-z]", "", q)[:12]
+    q = re.sub(r"[^0-9A-Za-z]", "", q)[:22]
     with db() as con:
         stations = con.execute("SELECT * FROM stations").fetchall()
         st_builds = {s["key"]: target_build(con, s) for s in stations}
     want = q.lstrip("0").upper()
-    rows = [s for s in stations if want and (want in sid(s).upper().lstrip("E0") or want in s["key"].upper())] if q else []
+    # 18 Dec 2026: also a mobile number (5 digits or more of it) or an ICCID
+    rows = [s for s in stations if want and (want in sid(s).upper().lstrip("E0") or want in s["key"].upper()
+                                             or (len(q) >= 5 and q.isdigit() and (q in (s["mobile"] or "") or q in (s["iccid"] or ""))))] if q else []
     if len(rows) == 1:
         return None, rows[0]["key"]
     h = [f"<div class='card'><div class='head'><h2>Stations matching “{esc(q)}” <span class='mute' style='font-size:14px;"
@@ -3797,6 +3871,22 @@ class Handler(BaseHTTPRequestHandler):
                         message = (f"Updates stopped for {sid(st)}." if target == "hold" else
                                    f"Updates resumed for {sid(st)}." if target == "type" else
                                    f"Station {sid(st)} set. It acts on this at its next check.")
+        elif url.path == "/station/mobile":
+            # 18 Dec 2026 (user): typed in from the phone that got the unit's test SMS. Empty: forgotten
+            n = re.sub(r"[ +-]", "", f.get("mobile", ""))
+            n = n[2:] if len(n) in (12, 15) and n.startswith("91") else n[1:] if len(n) == 11 and n.startswith("0") else n
+            with _db_lock, db() as con:
+                st = con.execute("SELECT * FROM stations WHERE key=?", (f.get("key", ""),)).fetchone()
+                if st is None:
+                    message = "No such station."
+                elif n and not MOBILE_RE.fullmatch(n):
+                    message = "Not saved: the mobile number is 10 digits (13 for an M2M SIM)."
+                else:
+                    con.execute("UPDATE stations SET mobile=?, mobile_src=?, mobile_at=? WHERE key=?",
+                                (n, "typed" if n else "", int(time.time()) if n else 0, st["key"]))
+                    add_event(con, st["shown_id"], f"Office: mobile number {'set to ' + n if n else 'removed'} (typed in)")
+                    message = f"{sid(st)}: mobile number {'saved' if n else 'removed'}."
+            f = {"back": f"/s?k={f.get('key', '')}"}
         elif url.path == "/station/downgrade":
             # 26 Nov 2026 (user): confirmed "Send it anyway" for that one older build (its image id)
             with _db_lock, db() as con:
