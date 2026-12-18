@@ -2313,7 +2313,7 @@ def status_text(h):
 def health_rows(s, h):
     """The Health card: (label, html), short and in the order asked for (user, 18 Nov)."""
     try:
-        not_sent = str(96 - int(h["sent"])) if h.get("sent") not in (None, "") else ""
+        not_sent = str(max(0, 96 - int(h["sent"]))) if h.get("sent") not in (None, "") else ""
     except ValueError:
         not_sent = ""
     errs = _v(h, "ne")
