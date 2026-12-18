@@ -410,6 +410,10 @@ def init_db():
         if "wait" not in cols:
             con.execute("ALTER TABLE stations ADD COLUMN wait TEXT DEFAULT ''")
         # 23 Nov 2026: the last SEND STATUS pressed on the unit (k=1: DWLR-D15-S.28, AIO9 6.63, LPC v6.9.66)
+        # 18 Dec 2026 (AIO9 7.07): the unit signs its command question (h=); once one did, unsigned ones are
+        # not served signed commands and a BADSIG needs its signature (gb=)
+        if "qsig" not in cols:
+            con.execute("ALTER TABLE stations ADD COLUMN qsig INTEGER DEFAULT 0")
         if "kp" not in cols:
             con.execute("ALTER TABLE stations ADD COLUMN kp TEXT DEFAULT ''")
         if "kp_at" not in cols:
@@ -814,6 +818,12 @@ def unit_check(q, ip):
                 con.execute("UPDATE stations SET fw_at=?, fw_how=?, fw_from=? WHERE key=?", (now, how, was, key))
             if st["unit_status"] != status and status in UNIT_EVENT:
                 add_event(con, stn, UNIT_EVENT[status])
+            # 18 Dec 2026: a type the page does not know is not taken (one request without login moved a station
+            # out of every list); its version must look like one
+            if profile not in TYPES:
+                profile = st["profile"]
+            if not re.fullmatch(r"[0-9A-Za-z.\-]{0,16}", version):
+                version = st["version"]
             con.execute("UPDATE stations SET shown_id=?, profile=?, version=?, running_crc=?, unit_status=?,"
                         " tried_crc=?, last_seen=?, last_ip=?, wait=? WHERE key=?",
                         (stn, profile, version, crc, status, tried, now, ip, wait, key))
@@ -1001,9 +1011,19 @@ def unit_cmd(q):
         ver = q.get("v", "")
         if not re.fullmatch(r"[0-9A-Za-z.\-]{1,16}", ver):
             ver = ""
-        if con.execute("UPDATE stations SET poll_at=?, poll_ver=?, poll_sg=? WHERE key=?", (now, ver, 1 if z else 0, key)).rowcount == 0:
+        row = con.execute("SELECT qsig FROM stations WHERE key=?", (key,)).fetchone()
+        if row is None:
             return "CMD NONE\n"         # not on the page yet: its first check puts it there
-        if re.fullmatch(r"[0-9]{1,12}", q.get("a", "")) and "g" not in q:
+        # AIO9 7.07: a signed question; a station that signed once must always sign (else: unsigned commands only)
+        q_ok = bool(z) and hmac.compare_digest(q.get("h", ""), cmd_sign(f"AIO9Q1|{stn}|{z}")[:16])
+        if not q_ok and (row["qsig"] or "h" in q):
+            return "CMD NONE\n"         # not from the unit: nothing changed, nothing handed out
+        if q_ok and not row["qsig"]:
+            con.execute("UPDATE stations SET qsig=1 WHERE key=?", (key,))
+        con.execute("UPDATE stations SET poll_at=?, poll_ver=?, poll_sg=? WHERE key=?", (now, ver, 1 if z else 0, key))
+        bad_ok = q.get("r") != "BADSIG" or not (q_ok or "gb" in q) or (
+            CMD_KEY and hmac.compare_digest(q.get("gb", ""), cmd_sign(f"AIO9BAD1|{q.get('a', '')}")[:32]))
+        if re.fullmatch(r"[0-9]{1,12}", q.get("a", "")) and "g" not in q and bad_ok:
             reply = {k: q[k] for k in CMD_FIELDS if k in q and HEALTH_VALUE.fullmatch(q[k])}
             # a signed command is done only by a signed answer
             con.execute("UPDATE commands SET state=?, done_at=?, reply=? WHERE id=? AND key=? AND state='wait' AND sent_at>0"
@@ -3443,7 +3463,8 @@ def do_send(f, stn_keys):
         if all_type:
             con.execute("INSERT INTO type_targets (profile, build_id) VALUES (?,?) "
                         "ON CONFLICT(profile) DO UPDATE SET build_id=excluded.build_id", (b["profile"], build_id))
-            for st in con.execute("SELECT * FROM stations WHERE profile=? AND target IN ('type','hold')", (b["profile"],)).fetchall():
+            # 18 Dec 2026: stopped stations ('hold') stay stopped (they were turned back on and got the build)
+            for st in con.execute("SELECT * FROM stations WHERE profile=? AND target='type'", (b["profile"],)).fetchall():
                 con.execute("UPDATE stations SET target='type', result='', offered_crc=NULL, progress=0 WHERE key=?", (st["key"],))
             add_event(con, "", f"office set: all {TYPES[b['profile']]} stations get build #{build_id} {b['version']}", b["profile"])
     if not sent and not all_type:
