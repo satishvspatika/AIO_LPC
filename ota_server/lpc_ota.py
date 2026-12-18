@@ -1340,12 +1340,16 @@ PAGE_CSS = """
 body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.5 Inter,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;-webkit-font-smoothing:antialiased;font-feature-settings:"tnum" 1}
 /* App bar: brand, tabs and account on one line */
 header{background:var(--card);border-bottom:1px solid var(--line);position:sticky;top:0;z-index:5}
-.top{max-width:1400px;margin:0 auto;padding:0 24px;height:56px;display:flex;align-items:center;gap:20px}
+/* 18 Dec 2026 (user): two thin rows. Brand, search and account on top; the station groups on their own line below,
+   so no group is pushed out of sight however many buttons the top row has */
+.top{max-width:1200px;margin:0 auto;padding:0 24px;display:flex;flex-wrap:wrap;align-items:center;gap:0 16px}
+.top>.brand{flex:1;min-width:0;height:52px}
 .brand{display:flex;align-items:center;gap:10px;text-decoration:none;color:var(--ink);flex:none}
 .brand .mark{width:30px;height:30px;border-radius:8px;background:linear-gradient(135deg,var(--acc),var(--esp));color:#fff;display:grid;place-items:center;font-weight:800;font-size:11px;letter-spacing:.04em}
 .brand b{font-size:15px;display:block;line-height:1.15;letter-spacing:-.01em}.brand small{color:var(--mute);font-size:12px;display:block;line-height:1.2}
 /* Top menu: the station groups */
-nav.groups{display:flex;gap:2px;align-self:stretch;overflow-x:auto;scrollbar-width:none;flex:1;min-width:0}nav.groups::-webkit-scrollbar{display:none}
+nav.groups{order:3;flex-basis:100%;display:flex;gap:4px;height:42px;overflow-x:auto;scrollbar-width:none;min-width:0;
+margin:0 -12px;padding:0;box-shadow:0 -1px 0 var(--line)}nav.groups::-webkit-scrollbar{display:none}
 .gtab{display:flex;align-items:center;gap:7px;padding:0 12px;color:var(--mute);text-decoration:none;border-bottom:2px solid transparent;margin-bottom:-1px;white-space:nowrap;font-weight:600;font-size:14px}
 .gtab:hover{color:var(--ink);background:var(--soft)}.gtab.on{color:var(--ink)}
 .gtab .sw{width:9px;height:9px;border-radius:3px;background:var(--mute);flex:none}
@@ -1481,14 +1485,14 @@ a.tile small{display:block;color:var(--mute);font-size:11px;margin-top:2px}
 .hero{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap}
 .hero h1{margin:0;font-size:24px;letter-spacing:-.015em;display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 .back{display:inline-flex;align-items:center;gap:4px;margin:0 0 14px;text-decoration:none;font-weight:600;font-size:13.5px;color:var(--mute)}.back:hover{color:var(--acc)}
-@media (max-width:1360px){.brand small{display:none}}@media (max-width:1240px){.top{height:auto;flex-wrap:wrap;padding:10px 20px 0;gap:8px 12px}.brand{flex:1}nav.groups{order:3;flex-basis:100%;margin:0 -20px;padding:0 8px;border-top:1px solid var(--line)}.gtab{padding:11px 12px}}
+@media (max-width:980px){.brand small{display:none}}
 @media (max-width:760px){
-.top{height:auto;flex-wrap:wrap;padding:10px 14px 0;gap:8px 10px}.brand{flex:1}.topr{gap:6px}
-nav.groups{order:3;flex-basis:100%;margin:0 -14px;padding:0 6px;border-top:1px solid var(--line)}
+.top{padding:8px 14px 0;gap:8px 10px}.top>.brand{height:auto;flex-basis:100%}.topr{gap:6px;flex-wrap:wrap;padding-bottom:8px}
+nav.groups{margin:0 -14px;padding:0 6px}
 .theme button{padding:4px 7px;font-size:11.5px}.top .out{padding:5px 9px;font-size:12.5px}
 main{padding:14px}.card{padding:16px}.scroll{margin:0 -16px;padding:0 16px}
 .tiles{grid-template-columns:repeat(2,1fr);gap:10px}.tile{padding:12px 14px}.tile b{font-size:22px}
-.gtab{padding:10px 10px}.here h1{font-size:19px}
+.gtab{padding:0 10px}.here h1{font-size:19px}
 .steps-bar .lbl{font-size:11px}}
 """
 
