@@ -3699,7 +3699,9 @@ class Handler(BaseHTTPRequestHandler):
         return ip
 
     def send(self, status, body, ctype="text/html; charset=utf-8", headers=()):
-        tok = self.session() if ctype.startswith("text/html") else None
+        # 18 Dec 2026: also the live lists (JSON with HTML in it, /cmd/live): their Cancel forms had no token, so a
+        # Cancel after the list refreshed itself was refused as "page too old"
+        tok = self.session() if ctype.startswith(("text/html", "application/json")) else None
         if tok:     # 18 Dec 2026: the form token into every form that posts
             hidden = f"<input type='hidden' name='csrf' value='{form_token(tok)}'>".encode()
             body = re.sub(rb"(<form\b[^>]*method=['\"]?post['\"]?[^>]*>)", lambda m: m.group(1) + hidden, body, flags=re.I)
@@ -3894,7 +3896,8 @@ class Handler(BaseHTTPRequestHandler):
                 build = target_build(con, st) if st else None
                 if build is not None and build["image_crc"] == f.get("crc", ""):
                     con.execute("UPDATE stations SET downgrade_ok=?, result='' WHERE key=?", (build["image_crc"], st["key"]))
-                    add_event(con, st["shown_id"], f"Office: confirmed going back to {build['version']} (runs {st['version']})")
+                    add_event(con, st["shown_id"], f"Office: confirmed sending {build['version']} (runs {st['version']}"
+                              + (", another build)" if build["version"] == st["version"] else ")"))
                     message = f"{sid(st)} gets {build['version']} at its next check."
                 else:
                     message = "The target changed meanwhile: nothing confirmed. Look again."
