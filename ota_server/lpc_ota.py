@@ -1487,13 +1487,44 @@ a.tile small{display:block;color:var(--mute);font-size:11px;margin-top:2px}
 .back{display:inline-flex;align-items:center;gap:4px;margin:0 0 14px;text-decoration:none;font-weight:600;font-size:13.5px;color:var(--mute)}.back:hover{color:var(--acc)}
 @media (max-width:980px){.brand small{display:none}}
 @media (max-width:760px){
-.top{padding:8px 14px 0;gap:8px 10px}.top>.brand{height:auto;flex-basis:100%}.topr{gap:6px;flex-wrap:wrap;padding-bottom:8px}
+.top{padding:8px 14px 0;gap:8px 10px}.top>.brand{height:auto;flex:1 1 auto}
+.topr{gap:6px;flex-wrap:wrap;padding-bottom:8px;flex:1 1 100%;min-width:0}.topr .find{flex:1 1 140px;order:-1}.topr .find input{width:100%}
 nav.groups{margin:0 -14px;padding:0 6px}
 .theme button{padding:4px 7px;font-size:11.5px}.top .out{padding:5px 9px;font-size:12.5px}
 main{padding:14px}.card{padding:16px}.scroll{margin:0 -16px;padding:0 16px}
 .tiles{grid-template-columns:repeat(2,1fr);gap:10px}.tile{padding:12px 14px}.tile b{font-size:22px}
 .gtab{padding:0 10px}.here h1{font-size:19px}
 .steps-bar .lbl{font-size:11px}}
+/* 18 Dec 2026 (user): phones. Lists become one card per station; each value has its column name; nothing wider than the screen */
+@media (max-width:640px){
+html,body{overflow-x:hidden}main{padding:12px}.card{padding:14px;border-radius:10px}
+.scroll{margin:0;padding:0}
+table.list,table.list tbody,table.list tr,table.list td{display:block;width:100%}
+table.list tr:has(th){display:none}
+table.list tr{border:1px solid var(--line);border-radius:10px;padding:8px 12px;margin:0 0 10px;background:var(--card)}
+table.list tr:hover td{background:none}
+table.list td{border:0;padding:5px 0;display:flex;justify-content:space-between;align-items:center;gap:12px;text-align:right;min-width:0}
+table.list td>*{min-width:0}
+table.list td[data-label]::before{content:attr(data-label);color:var(--mute);font-size:11px;font-weight:600;text-transform:uppercase;
+letter-spacing:.04em;text-align:left;flex:none}
+table.list td:first-child{font-size:15px;padding-bottom:7px;margin-bottom:3px;border-bottom:1px solid var(--line);justify-content:flex-start;text-align:left}
+table.list td:first-child::before{display:none}
+td.seen{min-width:0}.sub{white-space:normal}
+.here h1{font-size:18px}.hero h1{font-size:20px}.tiles{gap:8px}.tile b{font-size:20px}
+.row>input,.row>select{flex:1 1 0;min-width:0}input,select{max-width:100%}#ccmd{width:100%}
+.kv{grid-template-columns:1fr 1fr;gap:12px}
+/* the three station groups side by side, each in its own third (names wrap), so none is out of sight */
+nav.groups{display:grid;grid-template-columns:repeat(3,1fr);height:auto;gap:0;overflow:visible}
+.gtab{white-space:normal;flex-direction:column;justify-content:center;text-align:center;gap:3px;padding:8px 4px;font-size:12.5px;line-height:1.25}
+.gtab .sw{display:none}
+.types{flex-wrap:wrap}
+/* a value and its small second line stay together on the right */
+table.list td{justify-content:flex-end}table.list td[data-label]::before{margin-right:auto}
+/* the command station picker: the tick beside the station, not on a line of its own */
+.cpick table.list tr{display:grid;grid-template-columns:30px 1fr;column-gap:6px}
+.cpick table.list td:first-child{grid-row:1 / span 9;border:0;margin:0;padding:6px 0;justify-content:flex-start;align-items:flex-start}
+.cpick table.list tr:has(th){display:none}
+}
 """
 
 # 23 Nov 2026 (user): the top menu is the three station groups; inside a group, the type and then its sections
@@ -1636,7 +1667,34 @@ THEME_SWITCH_JS = ("<script>(function(){var r=document.documentElement,bs=docume
                    "if(t==='auto')r.removeAttribute('data-theme');else r.setAttribute('data-theme',t);mark()}});mark()})()</script>")
 
 
+def label_cells(body):
+    """18 Dec 2026: for phones, each cell of a list table gets its column's name (data-label), so a row can be
+    shown as a card. Cells are counted with their colspan."""
+    def one_table(m):
+        t = m.group(0)
+        names = [re.sub(r"<[^>]+>", "", h).strip() for h in re.findall(r"<th\b[^>]*>(.*?)</th>", t, flags=re.S)]
+        if not names:
+            return t
+
+        def one_row(rm):
+            row, col = rm.group(0), [0]
+            if "<th" in row:
+                return row
+
+            def one_cell(cm):
+                i = col[0]
+                span = re.search(r"colspan=['\"]?([0-9]+)", cm.group(0))
+                col[0] += int(span.group(1)) if span else 1
+                if i >= len(names) or not names[i] or "data-label" in cm.group(0):
+                    return cm.group(0)
+                return cm.group(0)[:-1] + f" data-label='{esc(names[i])}'>"
+            return re.sub(r"<td\b[^>]*>", one_cell, row)
+        return re.sub(r"<tr\b.*?</tr>", one_row, t, flags=re.S)
+    return re.sub(r"<table class='list'.*?</table>", one_table, body, flags=re.S)
+
+
 def page(title, body, tab=None, message="", script="", ptype=None, type_bar_shown=True):
+    body = label_cells(body)
     head = (f"<!doctype html><html lang='en'><head><meta charset='utf-8'>"
             f"<meta name='viewport' content='width=device-width,initial-scale=1'><title>{esc(title)}</title>"
             f"<style>{PAGE_CSS}{HEALTH_CHART_CSS}</style>{THEME_HEAD_JS}</head><body>")
