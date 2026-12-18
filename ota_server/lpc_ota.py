@@ -976,7 +976,10 @@ CMD_GROUPS = (("Check", ("STATUS", "GPS", "CONFIG", "GET_NUM", "UPDATE")),
                           "RESEND", "RESTART", "SET_OTA_SERVER", "OTA_SERVER_DEFAULT")),
               ("Wipes the unit: one station at a time", ("SET_RF_RES", "SET_STN_ID", "ERASE_DATA")))
 CMD_ONE = ("SET_RF_RES", "SET_STN_ID", "ERASE_DATA")        # never to several: each needs its own value, and nothing brings the records back
-CMD_SURE = ("STOP", "SET_SERVER_1", "SET_OTA_SERVER", "SET_RF_RES", "SET_STN_ID", "ERASE_DATA")   # a tick that names the station, or how many
+CMD_SURE = ("STOP", "SET_SERVER_1", "SET_OTA_SERVER", "SET_RF_RES", "SET_STN_ID", "ERASE_DATA",
+            # 18 Dec 2026: these change where records go or restart the unit: the same confirm tick
+            "RESTART", "SET_SERVER_MODE", "SET_SERVER_2", "SERVER_2_OFF", "SERVER_1_DEFAULT", "OTA_SERVER_DEFAULT", "DEL_NUM")
+CMD_ONE_NETWORK = ("SET_SERVER_1", "SET_SERVER_2", "SET_SERVER_MODE", "SET_OTA_SERVER")   # never across networks   # a tick that names the station, or how many
 CMD_EXPIRES_S = 48 * 3600
 CMD_OFFERS = 8                  # given to the unit this many times at most: one it can't answer must not run every slot, or hold up the next
 CMD_KEPT = 50                   # commands kept per station
@@ -1174,6 +1177,8 @@ def send_command(cmd, f, keys):
             return f"Not sent: {title} goes to one station at a time."
         if cmd in CMD_SURE and f.get("sure") != str(len(keys)):
             return f"Not sent: tick the box to confirm {title} for {_plural(len(keys), 'station')}."
+        if cmd in CMD_ONE_NETWORK and len({network(s["profile"]) for s in stations}) > 1:
+            return f"Not sent: {title} goes to stations of one network at a time (the ticked ones are on different networks)."
         for s in stations:
             why = command_block(s) if cmd in COMMANDS else change_block(s)
             if why:
@@ -1182,6 +1187,12 @@ def send_command(cmd, f, keys):
             text, wrong = ("", "") if cmd in COMMANDS else change_text(cmd, f, s)
             if wrong:
                 return f"Not sent. {wrong}"
+            if cmd == "SET_STN_ID":     # 18 Dec 2026: two units with one ID overwrite each other's records
+                new = int(text.split()[1])
+                for o in con.execute("SELECT * FROM stations WHERE key<>?", (s["key"],)):
+                    d = re.sub(r"[^0-9]", "", sid(o))
+                    if d and int(d) == new and o["profile"] in TYPES and network(o["profile"]) == network(s["profile"]):
+                        return f"Not sent: station {sid(o)} already has the ID {new} on this network."
             todo.append((s, text))
         batch = con.execute("SELECT COALESCE(MAX(batch), 0) + 1 FROM commands").fetchone()[0]
         for s, text in todo:
@@ -1275,6 +1286,13 @@ def unit_piece(q):
 
 SESSIONS = {}
 FAILED_LOGINS = {}
+# 18 Dec 2026: every form that changes something carries a token made from the login session, so a page on another
+# site can't post to this one for somebody logged in (the cookie's SameSite=Strict is the first guard)
+FORM_KEY = secrets.token_bytes(32)
+
+
+def form_token(session):
+    return hmac.new(FORM_KEY, session.encode(), hashlib.sha256).hexdigest()[:32]
 PBKDF2_ROUNDS = 200_000
 
 
@@ -1335,7 +1353,9 @@ nav.groups{display:flex;gap:2px;align-self:stretch;overflow-x:auto;scrollbar-wid
 .gtab.on.lpc1768{border-bottom-color:var(--lpc)}.gtab.on.esp32{border-bottom-color:var(--esp)}.gtab.on.dwlr{border-bottom-color:var(--dwlr)}
 .topr{display:flex;align-items:center;gap:10px;flex:none}
 .top .out{color:var(--ink2);text-decoration:none;font-size:13px;font-weight:600;padding:6px 12px;border:1px solid var(--line2);border-radius:8px;white-space:nowrap}
-.top .out:hover{background:var(--soft)}.top .out.on{background:var(--acc-soft);border-color:var(--acc);color:var(--acc)}
+.top .out:hover{background:var(--soft)}.top button.out{height:auto;line-height:1.5}
+.find input{height:32px;width:150px;font-size:13px}@media (max-width:760px){.find input{width:110px}}
+label.tick.sure{border-color:var(--wait);background:var(--wait-bg)}.top .out.on{background:var(--acc-soft);border-color:var(--acc);color:var(--acc)}
 .theme{display:inline-flex;border:1px solid var(--line2);border-radius:8px;overflow:hidden}
 .theme button{background:var(--card);color:var(--mute);border:0;border-radius:0;padding:5px 10px;font-size:12px;font-weight:600;height:auto}
 .theme button+button{border-left:1px solid var(--line2)}.theme button.on{background:var(--acc-soft);color:var(--acc)}
@@ -1631,9 +1651,12 @@ def page(title, body, tab=None, message="", script="", ptype=None, type_bar_show
             "<span class='topr'><span class='theme' role='group' aria-label='Theme'>"
             "<button type='button' data-t='auto' title='Follow this computer or phone'>Auto</button>"
             "<button type='button' data-t='light'>Light</button><button type='button' data-t='dark'>Dark</button></span>"
+            "<form class='find' method='get' action='/find' role='search'><input name='q' placeholder='Find a station'"
+            " aria-label='Find a station' size='14' maxlength='12'></form>"
             f"<a class='out{' on' if tab == 'commands' else ''}' href='/?tab=commands'>Commands</a>"
             f"<a class='out{' on' if tab == 'password' else ''}' href='/?tab=password'>Password</a>"
-            f"<a class='out' href='/logout'>Log out</a></span></div>{THEME_SWITCH_JS}"
+            "<form method='post' action='/logout' style='margin:0'><button class='out plain'>Log out</button></form>"
+            f"</span></div>{THEME_SWITCH_JS}"
             f"</header><main>{bar}{msg}{body}</main>{script}</body></html>").encode()
 
 
@@ -2560,8 +2583,10 @@ def stations_tab(ptype, search, show=""):
         h.append(f"<p class='hint' style='margin:0'>No firmware of this type uploaded yet: see "
                  f"<a href='/?tab=firmware&type={ptype}'>Firmware files</a>.</p></div>")
     else:
-        opts = "".join(f"<option value='{b['id']}'>{esc(build_name(b))}{' · ' + esc(b['note']) if b['note'] else ''}</option>"
-                       for b in tb)
+        opts = "<option value=''>Choose the firmware…</option>" + "".join(
+            f"<option value='{b['id']}'>{esc(build_name(b))}{' · ' + esc(b['note']) if b['note'] else ''}</option>" for b in tb)
+        follow = sum(1 for s in stations if s["profile"] == ptype and s["target"] == "type")
+        held = sum(1 for s in stations if s["profile"] == ptype and s["target"] == "hold")
         ticks = "".join(f"<label class='tick'><input type='checkbox' name='stn' value='{esc(s['key'])}'>"
                         f"<span><b>{esc(sid(s))}</b> <span class='mute'>{esc(s['version'] or 'not seen yet')}</span></span></label>"
                         for s in stations if s["profile"] == ptype)
@@ -2575,6 +2600,10 @@ def stations_tab(ptype, search, show=""):
                  f"<div><label class='f'>2. Stations</label><div class='ticks'>{ticks or '<span class=mute>None yet.</span>'}</div></div>"
                  "<label class='tick' style='align-self:flex-start'><input type='checkbox' name='all' value='1'>"
                  f"<span>Every station of this type, including ones that check in later</span></label>"
+                 f"<label class='tick sure' style='align-self:flex-start'><input type='checkbox' name='sure_all' value='{follow}'>"
+                 f"<span>Yes, every one: <b>{_plural(follow, 'station')}</b> now"
+                 + (f" ({held} stopped {'one is' if held == 1 else 'ones are'} left out)" if held else "")
+                 + ". Tried on one station first?</span></label>"
                  "<div class='row'><button>Send update</button>"
                  "<button class='del' name='act' value='stop' formnovalidate>Stop updates for ticked stations</button></div></form>")
         h.append("</div>")
@@ -3321,6 +3350,35 @@ def home_list(show, stations, st_builds):
     return "".join(h)
 
 
+def find_page(q):
+    """18 Dec 2026: the station search in the top bar, over every type."""
+    q = re.sub(r"[^0-9A-Za-z]", "", q)[:12]
+    with db() as con:
+        stations = con.execute("SELECT * FROM stations").fetchall()
+        st_builds = {s["key"]: target_build(con, s) for s in stations}
+    want = q.lstrip("0").upper()
+    rows = [s for s in stations if want and (want in sid(s).upper().lstrip("E0") or want in s["key"].upper())] if q else []
+    if len(rows) == 1:
+        return None, rows[0]["key"]
+    h = [f"<div class='card'><div class='head'><h2>Stations matching “{esc(q)}” <span class='mute' style='font-size:14px;"
+         f"font-weight:500'>{len(rows)}</span></h2></div>"]
+    if not rows:
+        h.append("<p class='hint' style='margin:0'>No station has that number. Type part of the station ID, e.g. 1982.</p></div>")
+        return "".join(h), None
+    h.append("<div class='scroll'><table class='list'><tr><th>Station</th><th>Type</th><th>Firmware</th><th>Update</th>"
+             "<th>Last contact</th></tr>")
+    for s in newest_first(rows):
+        _, label, detail, _ = station_state(s, st_builds[s["key"]])
+        cls = station_state(s, st_builds[s["key"]])[0]
+        h.append(f"<tr><td class='nw'><a href='/s?k={esc(s['key'])}'><b>{esc(sid(s))}</b></a></td>"
+                 f"<td class='nw'><a href='/?tab=stations&type={s['profile']}'>{esc(TYPES.get(s['profile'], '?'))}</a></td>"
+                 f"<td class='nw'>{esc(s['version'] or '—')}</td>"
+                 f"<td><span class='pill {cls}' title='{esc(detail)}'>{esc(label)}</span></td>"
+                 f"<td class='seen'>{esc(when(heard_at(s)))}</td></tr>")
+    h.append("</table></div></div>")
+    return "".join(h), None
+
+
 def office_page(tab, message="", q=None):
     q = q or {}
     if tab == "password":
@@ -3432,6 +3490,12 @@ def do_send(f, stn_keys):
         b = con.execute("SELECT * FROM builds WHERE id=?", (build_id,)).fetchone()
         if b is None:
             return "No such firmware."
+        if all_type and b["profile"] != CTRL_PROFILE:
+            # 18 Dec 2026: a whole-type send needs its confirm tick, with the count the page showed
+            follow = con.execute("SELECT COUNT(*) FROM stations WHERE profile=? AND target='type'", (b["profile"],)).fetchone()[0]
+            if f.get("sure_all") != str(follow):
+                return (f"Not sent: tick 'Yes, every one' to send {b['version']} to {_plural(follow, 'station')}"
+                        " (or the number of stations changed meanwhile: look again).")
         sent, skipped = [], []
         if b["profile"] == CTRL_PROFILE:
             # v6.9.63: a CTRL file, to the ticked stations (or every station of the type shown, as they are now)
@@ -3464,8 +3528,10 @@ def do_send(f, stn_keys):
             con.execute("INSERT INTO type_targets (profile, build_id) VALUES (?,?) "
                         "ON CONFLICT(profile) DO UPDATE SET build_id=excluded.build_id", (b["profile"], build_id))
             # 18 Dec 2026: stopped stations ('hold') stay stopped (they were turned back on and got the build)
+            n_type = 0
             for st in con.execute("SELECT * FROM stations WHERE profile=? AND target='type'", (b["profile"],)).fetchall():
                 con.execute("UPDATE stations SET target='type', result='', offered_crc=NULL, progress=0 WHERE key=?", (st["key"],))
+                n_type += 1
             add_event(con, "", f"office set: all {TYPES[b['profile']]} stations get build #{build_id} {b['version']}", b["profile"])
     if not sent and not all_type:
         return "Not sent: tick at least one station of this type." + (f" Skipped (other type): {', '.join(skipped)}." if skipped else "")
@@ -3473,7 +3539,8 @@ def do_send(f, stn_keys):
     if sent:
         parts.append(f"{b['version']} set for {', '.join(sent)}")
     if all_type:
-        parts.append(f"{b['version']} set for every {TYPES[b['profile']]} station")
+        parts.append(f"{b['version']} set for every {TYPES[b['profile']]} station ({n_type} now, and any that check in later;"
+                     " stopped ones left out)")
     msg = ". ".join(parts) + ". Each station takes it at its next check."
     if skipped:
         msg += f" Skipped (other type): {', '.join(skipped)}."
@@ -3496,6 +3563,10 @@ class Handler(BaseHTTPRequestHandler):
         return ip
 
     def send(self, status, body, ctype="text/html; charset=utf-8", headers=()):
+        tok = self.session() if ctype.startswith("text/html") else None
+        if tok:     # 18 Dec 2026: the form token into every form that posts
+            hidden = f"<input type='hidden' name='csrf' value='{form_token(tok)}'>".encode()
+            body = re.sub(rb"(<form\b[^>]*method=['\"]?post['\"]?[^>]*>)", lambda m: m.group(1) + hidden, body, flags=re.I)
         self.send_response(status)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
@@ -3512,9 +3583,25 @@ class Handler(BaseHTTPRequestHandler):
 
     def session(self):
         m = re.search(r"(?:^|;\s*)lpcota=([0-9a-f]{48})", self.headers.get("Cookie", ""))
-        if m and SESSIONS.get(m.group(1), 0) > time.time():
+        now = time.time()
+        if len(SESSIONS) > 20:      # 18 Dec 2026: old sessions were never removed
+            for t in [t for t, until in SESSIONS.items() if until <= now]:
+                SESSIONS.pop(t, None)
+        if m and SESSIONS.get(m.group(1), 0) > now:
             return m.group(1)
         return None
+
+    def oops(self):
+        """18 Dec 2026: a fault shows a plain page (and goes to the log), not a dropped connection."""
+        import traceback
+        traceback.print_exc()
+        try:
+            self.close_connection = True
+            self.send(500, page("Something went wrong", "<div class='card'><h2>Something went wrong</h2><p class='hint'>"
+                                "Nothing was changed by this page. Go <a href='/'>back to the overview</a> and try again; "
+                                "if it happens again, note what you pressed.</p></div>"))
+        except Exception:
+            pass
 
     def form(self):
         """Returns (first value of each field, all values of each field), or (None, None) if too large or no length.
@@ -3532,6 +3619,17 @@ class Handler(BaseHTTPRequestHandler):
         return {k: v[0] for k, v in lists.items()}, lists
 
     def do_GET(self):
+        try:
+            self.get_page()
+        except Exception:
+            self.oops()
+
+    def do_HEAD(self):
+        if urlparse(self.path).path.startswith("/lpc/"):    # 18 Dec 2026: a HEAD wrote a check-in like a GET
+            return self.send(405, b"", "text/plain")
+        self.do_GET()
+
+    def get_page(self):
         url = urlparse(self.path)
         q = {k: v[0] for k, v in parse_qs(url.query).items()}
         if url.path == "/lpc/check":
@@ -3546,12 +3644,14 @@ class Handler(BaseHTTPRequestHandler):
         if url.path == "/login":
             return self.send(200, login_page())
         if url.path == "/logout":
-            tok = self.session()
-            if tok:
-                SESSIONS.pop(tok, None)
-            return self.redirect("/login", (("Set-Cookie", "lpcota=; Path=/; Max-Age=0"),))
+            return self.redirect("/")       # 18 Dec 2026: log out by the button (POST) only
         if not self.session():
             return self.redirect("/login")
+        if url.path == "/find":
+            body, key = find_page(q.get("q", ""))
+            if key:
+                return self.redirect(f"/s?k={key}")
+            return self.send(200, page("Find a station", body, "find"))
         if url.path == "/":
             # no tab and no type: the overview (it used to open the type with the most stations)
             return self.send(200, office_page(q.get("tab", "stations" if "type" in q else "home"), q.get("m", ""), q))
@@ -3565,9 +3665,13 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(200, body)
         self.send(404, page("Not found", "<div class='card'>Not found. <a href='/'>Back</a></div>"))
 
-    do_HEAD = do_GET
-
     def do_POST(self):
+        try:
+            self.post_form()
+        except Exception:
+            self.oops()
+
+    def post_form(self):
         url = urlparse(self.path)
         if url.path.startswith("/lpc/"):
             self.close_connection = True     # its body is not read: it must not be taken for the next request
@@ -3592,6 +3696,17 @@ class Handler(BaseHTTPRequestHandler):
         token = self.session()
         if not token:
             return self.redirect("/login")
+        sent_token = f.get("csrf", "")
+        if isinstance(sent_token, bytes):
+            sent_token = sent_token.decode("ascii", "replace")
+        origin = self.headers.get("Origin", "")
+        if (not hmac.compare_digest(sent_token, form_token(token))
+                or (origin and urlparse(origin).netloc != self.headers.get("Host", ""))):
+            return self.send(403, page("Not done", "<div class='card'><h2>Not done</h2><p class='hint'>The page was "
+                                       "too old or did not come from this site. <a href='/'>Open it again</a> and retry.</p></div>"))
+        if url.path == "/logout":
+            SESSIONS.pop(token, None)
+            return self.redirect("/login", (("Set-Cookie", "lpcota=; Path=/; Max-Age=0"),))
         message, tab = "", "stations"
         if url.path == "/upload":
             parts = {k: (v if isinstance(v, bytes) else v.encode()) for k, v in f.items()}
@@ -3653,7 +3768,10 @@ class Handler(BaseHTTPRequestHandler):
                         message = (f"Station {sid(st)}: CTRL set. It acts on this at its next check." if target else
                                    f"Station {sid(st)}: no CTRL update.")
         elif url.path == "/station/add":
-            stn = f.get("id", "")
+            stn = f.get("id", "").strip()
+            if re.fullmatch(r"[0-9]{1,10}", stn) and f.get("profile", "").isdigit() and int(f["profile"]) in AIO9_TYPES:
+                stn = "E" + (stn.zfill(6) if len(stn) <= 6 else stn)   # 18 Dec 2026: the unit checks in as E001982
+            message = "Not added: give the station ID (letters and digits) and its type."
             if re.fullmatch(r"[0-9A-Za-z]{1,12}", stn) and f.get("profile", "") in TYPE_KEYS:
                 with _db_lock, db() as con:
                     key = station_key(con, stn, int(f["profile"]))
