@@ -39,6 +39,11 @@ int main(void)
     CHECK(!made_again(1005));                       /* Overwritten by now */
     flash_log_erase_all();
     CHECK(!made_again(2650));                       /* ERASE DATA */
+    /* A mark asked for a record erased just before (its number is used again later): not written */
+    CHECK(flash_log_mark_sent(5)); CHECK(flash_log_newest_seq() == 0);
+    for (int32_t s = 3000; s < 3005; s++) CHECK(flash_log_append(s, "r", "p") != 0);
+    CHECK(flash_log_newest_seq() == 5); CHECK(!flash_log_slot_marked_sent(3004));
+    CHECK(flash_log_mark_pending(5)); CHECK(flash_log_pending_count() == 1);
     printf("%s: slot_again_test, %d checks\n", fails ? "FAILED" : "ALL PASS", checks);
     return fails != 0;
 }

@@ -713,7 +713,8 @@ void data_erase_request(void)
     s_erase_requested = true;
 }
 
-static void do_requested_erase(void)
+/* True: the data was erased */
+static bool do_requested_erase(void)
 {
     /* Taken and cleared in one step: the UI task (before a sleep) and this task can both get here */
     taskENTER_CRITICAL();
@@ -722,18 +723,19 @@ static void do_requested_erase(void)
     s_erasing = asked;      /* The UI holds its power save until the erase is over (review, v6.9.53) */
     taskEXIT_CRITICAL();
     if (!asked) {
-        return;
+        return false;
     }
     /* The erase restarts CTRL's rain total too: with CTRL silent that would be lost, and its old
      * total would come back on the next record without the records behind it (review, v6.9.50) */
     if (!lpc845_link_alive()) {
         storage_log_debug("ERROR", "ERASE_DATA not done: CTRL silent, send again");
         s_erasing = false;
-        return;
+        return false;
     }
     storage_log_debug("ERROR", "All data erased (VARSHA ERASE_DATA)");
     data_erase_all();
     s_erasing = false;
+    return true;
 }
 
 /* The UI holds its power save while this is set, so an erase asked with the LCD on isn't dropped
@@ -2027,9 +2029,14 @@ static void run_slot(telemetry_data_t *telem, int min, int sec, int32_t slot_id)
     /* Only now: a restart mid-slot refills this one rather than losing it */
     save_last_slot(slot_id);
     LPC_RTC->GPREG4 = 0;    /* A slot finished: any run of fault restarts is over */
-    do_requested_erase();   /* Before the power-off below */
+    const bool erased = do_requested_erase();   /* Before the power-off below */
+    (void)erased;
 #if ENABLE_OTA
-    ota_install_step(result == SLOT_SENT ? s_last_record_seq : 0);     /* Restarts the unit if a downloaded firmware file is ready */
+    /* Not in a slot that ended with an erase: nothing would say after the restart that it is done, and it would be
+     * recorded again with the day total at 0. The file waits for the next slot. */
+    if (!erased) {
+        ota_install_step(result == SLOT_SENT ? s_last_record_seq : 0);     /* Restarts the unit if a downloaded firmware file is ready */
+    }
 #endif
 
     ui_set_slot_busy(false);

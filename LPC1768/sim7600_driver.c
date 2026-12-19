@@ -3818,8 +3818,8 @@ static bool change_run(sms_cmd_t cmd, const char *arg, char *out, size_t osz)
         if (!ok) {
             snprintf(out, osz, "STN %s NOT CHANGED: flash write failed", stn);
         } else if (stop) {
-            storage_log_debug("ERROR", "Sending stopped by the office: card only");
-            snprintf(out, osz, "STN %s SENDING STOPPED. Records kept on card, SMS still answered. VARSHA RESUME to restart", stn);
+            storage_log_debug("ERROR", "Sending stopped by the office: kept, not sent");
+            snprintf(out, osz, "STN %s SENDING STOPPED. Records kept on unit, SMS still answered. VARSHA RESUME to restart", stn);
         } else {
             storage_log_debug("ERROR", "Sending resumed (VARSHA RESUME)");
             snprintf(out, osz, "STN %s SENDING RESUMED from the next slot", stn);

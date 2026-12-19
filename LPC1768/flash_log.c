@@ -595,6 +595,9 @@ bool flash_log_mark_pending(uint32_t record_seq)
 
 bool flash_log_mark_sent(uint32_t record_seq)
 {
+    if (!find_record(record_seq)) {
+        return true;    /* 7.07: erased meanwhile: numbers start again at 1, the mark would hide a later record */
+    }
     return write_page(TYPE_SENT, (int32_t)record_seq, NULL, NULL) != 0;
 }
 
