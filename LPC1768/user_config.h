@@ -197,7 +197,10 @@
 #ifndef ENABLE_OTA
 #define ENABLE_OTA              1
 #endif
-#define OTA_SERVER_HOST         "187.127.175.183"
+/* 7.07: by name, as the ESP32 units: the filter on some M2M SIMs passes only named hosts (1961, 19 Dec 2026: every
+ * whole request to the bare address was cut off in the network). The address: for when the name can't be looked up */
+#define OTA_SERVER_HOST         "devctl.spatika.net"
+#define OTA_SERVER_IP           "187.127.175.183"
 #define OTA_SERVER_PORT         80
 #define OTA_SERVER_FORMAT       "%-43s %5u %1u %05u %1u\r\n"   /* 7.07: host port worked misses built-in-answered (ota.c) */
 #define OTA_SERVER_FILENAME     "OTASRV.DAT"

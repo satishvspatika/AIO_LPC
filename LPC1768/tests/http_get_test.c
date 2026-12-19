@@ -9,12 +9,16 @@ static uint32_t s_ms;
 static portTickType xTaskGetTickCount(void) { return s_ms; }
 static char s_http_req[1024], s_rx_temp[2048], s_get_fail[88];
 static bool s_get_open, s_get_once, s_log_quiet;
+#define OTA_SERVER_HOST "office.name"
+#define OTA_SERVER_IP "10.1.2.3"
+static const char *s_host = "h";
+static char s_to[4][100], s_req[200];
 static int s_opens, s_asks, s_at, s_quiet;
 static void radio_quiet(void) { s_quiet++; }
 static struct { int status; uint32_t ms; bool no_connect; } s_play[4];
 static void clear_rx(void) {}
 static void delay_ms(uint32_t ms) { s_ms += ms; }
-static void send_raw(const char *t) { if (!strncmp(t, "AT+CIPOPEN", 10)) s_opens++; if (!strncmp(t, "GET ", 4)) s_asks++; }
+static void send_raw(const char *t) { if (!strncmp(t, "AT+CIPOPEN", 10)) snprintf(s_to[s_opens++ & 3], sizeof(s_to[0]), "%s", t); if (!strncmp(t, "GET ", 4)) { s_asks++; snprintf(s_req, sizeof(s_req), "%s", t); } }
 static void close_socket_quiet(uint32_t ms) { (void)ms; }
 static void get_fail_note(const char *t) { snprintf(s_get_fail, sizeof(s_get_fail), "%s", t); }
 static void sim7600_http_get_close(void) { s_get_open = false; }
@@ -39,7 +43,7 @@ static int s_fails, s_checks;
 static int go(bool once)
 {
     int len, status; s_get_open = false; s_get_once = once; s_opens = s_asks = s_at = s_quiet = 0;
-    const char *b = sim7600_http_get("h", 80, "/x", &len, &status);
+    const char *b = sim7600_http_get(s_host, 80, "/x", &len, &status);
     if (b && status == 200) CHECK(len == 8 && !strcmp(b, "OTA NONE"));
     return b ? status : 0;
 }
@@ -62,6 +66,14 @@ int main(void)
     { int len, st; s_at = s_quiet = 0; CHECK(sim7600_http_get("h", 80, "/x", &len, &st) && s_quiet == 0);
       s_get_once = true; s_at = s_quiet = 0; CHECK(sim7600_http_get("h", 80, "/x", &len, &st) && s_quiet == 1); }
     PLAY({400, 900}, {200, 900});                CHECK(go(true) == 200 && s_quiet == 2);
+    /* The office by name; by address when that can't be opened, with the name in the Host line all the same */
+    s_host = OTA_SERVER_HOST;
+    PLAY({200, 900});                            CHECK(go(false) == 200 && strstr(s_to[0], "\"office.name\"") && strstr(s_req, "Host: office.name\r\n"));
+    PLAY({0, 0, true}, {200, 900});              CHECK(go(false) == 200 && strstr(s_to[1], "\"10.1.2.3\"") && strstr(s_req, "Host: office.name\r\n"));
+    PLAY({0, 0, true}, {0, 0, true}, {200, 900}); CHECK(go(false) == 200 && strstr(s_to[2], "\"office.name\""));
+    PLAY({0, 1000}, {200, 900});                 CHECK(go(true) == 200 && strstr(s_to[1], "\"office.name\""));
+    s_host = "set.by.sms";
+    PLAY({0, 0, true}, {200, 900});              CHECK(go(false) == 200 && strstr(s_to[1], "\"set.by.sms\""));
     printf("%s: http_get_test, %d checks, %d failed\n", s_fails ? "FAILED" : "ALL PASS", s_checks, s_fails);
     return s_fails ? 1 : 0;
 }

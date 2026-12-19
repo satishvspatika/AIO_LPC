@@ -5,7 +5,7 @@ firmware files. Design: `docs/SYSTEM_DESIGN.md` section 7.6.
 
 ## Where it runs (set up 2026-11-17)
 
-Hostinger server `187.127.175.183`:
+Hostinger server `187.127.175.183`, by name `devctl.spatika.net` (the units use the name: LPC from 7.07, and the ESP32 units):
 
 | What | Where |
 |---|---|

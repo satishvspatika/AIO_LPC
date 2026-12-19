@@ -2358,6 +2358,7 @@ const char *sim7600_http_get(const char *host, uint16_t port, const char *path, 
     s_get_fail[0] = '\0';
     s_log_quiet = true;
     int tries = s_get_once ? 1 : 3;
+    const char *to = host;      /* The Host line keeps the name */
     for (int attempt = 0; attempt < tries; attempt++) {
         const bool new_connection = !s_get_open;
         if (!s_get_open) {
@@ -2372,11 +2373,14 @@ const char *sim7600_http_get(const char *host, uint16_t port, const char *path, 
             }
             close_socket_quiet(1000);
             s_log_quiet = true;
-            snprintf(cmd, sizeof(cmd), "AT+CIPOPEN=0,\"TCP\",\"%.40s\",%u\r\n", host, (unsigned)port);
+            snprintf(cmd, sizeof(cmd), "AT+CIPOPEN=0,\"TCP\",\"%.40s\",%u\r\n", to, (unsigned)port);
             clear_rx();
             send_raw(cmd);
             if (!wait_response("+CIPOPEN: 0,0", 20000, NULL, 0)) {
                 get_fail_note("CIPOPEN");
+                if (strcmp(host, OTA_SERVER_HOST) == 0) {
+                    to = (to == host) ? OTA_SERVER_IP : host;   /* In turn */
+                }
                 /* v6.9.57: socket 0 still closing after the data post (1922 on 2G, 17 Nov 14:46) is
                  * refused at once ("+CIPOPEN: 0,4 ERROR"); this gave up there. Closing the network
                  * clears it, as for the post (BIHAR, 9 Nov); the next attempt opens it again. */
