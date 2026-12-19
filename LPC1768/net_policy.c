@@ -60,6 +60,18 @@ void net_policy_parse(net_policy_t *p, const char *text)
     }
 }
 
+void net_policy_no_file(net_policy_t *p, bool use_2g, int32_t last_slot, bool outage)
+{
+    net_policy_defaults(p);
+    if (use_2g) {
+        p->primary = NET_2G;
+        p->datafail4 = NET_SKIP_4G_AFTER_FAIL;
+        if (last_slot % 48 == 24 || (outage && last_slot % 4 == 0)) {
+            p->probe_count = NET_PROBE_EVERY - 1;   /* net_policy_plan makes this power-on the full check */
+        }
+    }
+}
+
 bool net_policy_set_operator(net_policy_t *p, const char *imsi)
 {
     if (!imsi || strlen(imsi) < 5) {

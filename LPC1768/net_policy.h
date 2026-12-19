@@ -47,6 +47,10 @@ void net_policy_defaults(net_policy_t *p);
 int net_policy_format(const net_policy_t *p, char *out, size_t size);
 void net_policy_parse(net_policy_t *p, const char *text);
 
+/* 7.07: no RATMODE.DAT to read (no card). use_2g: kept in flash, 4G registered here but could not send.
+ * 2G first then, with a full 4G check twice a day, and every 4th slot while nothing is getting through. */
+void net_policy_no_file(net_policy_t *p, bool use_2g, int32_t last_slot, bool outage);
+
 /* What was learned holds for one operator at one site: a SIM from another operator (a Jio SIM has no
  * 2G at all) starts afresh. Another SIM from the same operator keeps it. imsi may be "" (unreadable),
  * which changes nothing. Returns true if the learning was reset. */

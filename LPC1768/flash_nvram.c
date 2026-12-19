@@ -489,14 +489,37 @@ bool flash_nvram_erase_noted(uint32_t n, uint32_t at)
     return r->magic == REMOTE_MAGIC && r->crc == remote_crc(r) && r->erase_n == n && r->erase_at == at;
 }
 
-bool flash_nvram_note_erase(uint32_t n, uint32_t at)
+static remote_settings_t s_note;    /* Used with the scheduler suspended: no other change between the read and the write */
+
+static bool note_save(void)
 {
-    static remote_settings_t r;
-    vTaskSuspendAll();  /* No other change between the read and the write */
-    flash_nvram_get_remote(&r);
-    r.erase_n = n;
-    r.erase_at = at;
-    const bool ok = flash_nvram_set_remote(&r);
+    const bool ok = flash_nvram_set_remote(&s_note);
     xTaskResumeAll();
     return ok;
+}
+
+bool flash_nvram_note_erase(uint32_t n, uint32_t at)
+{
+    vTaskSuspendAll();
+    flash_nvram_get_remote(&s_note);
+    s_note.erase_n = n;
+    s_note.erase_at = at;
+    return note_save();
+}
+
+bool flash_nvram_get_use_2g(void)
+{
+    const remote_settings_t *r = (const remote_settings_t *)REMOTE_PAGE_ADDR;
+    return r->magic == REMOTE_MAGIC && r->crc == remote_crc(r) && r->use_2g == 1;
+}
+
+bool flash_nvram_set_use_2g(bool on)
+{
+    if (flash_nvram_get_use_2g() == on) {
+        return true;    /* Spares the sector */
+    }
+    vTaskSuspendAll();
+    flash_nvram_get_remote(&s_note);
+    s_note.use_2g = on ? 1 : 0;
+    return note_save();
 }

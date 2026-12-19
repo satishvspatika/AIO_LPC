@@ -144,6 +144,25 @@ int main(void)
     CHECK(strstr(g_file, "N40585") != NULL && t.sent4 == 2, "unreadable IMSI changes nothing");
     g_imsi = "404719180719647";
 
+    /* 7.07: no card: only the note in flash is known at each power-on */
+    {
+        bool note = false, outage = false; int writes = 0, lost = 0, full = 0, sent4 = 0;
+        for (int slot = 1; slot <= 960; slot++) {       /* 10 days; 4G registers, refuses data for 5 days, then works */
+            net_policy_t n; net_policy_no_file(&n, note, slot - 1, outage); net_policy_set_operator(&n, g_imsi);
+            net_plan_t pl = net_policy_plan(&n);
+            const int mode = pl.search_4g ? NET_4G : NET_2G; const bool ok = mode == NET_2G || slot > 480;
+            net_policy_registered(&n, pl.search_4g, mode, 2); net_policy_delivery(&n, mode, ok, !ok);
+            if (mode == NET_4G && note != !ok) { note = !ok; writes++; }
+            full += pl.full_probe; lost += !ok; sent4 += ok && mode == NET_4G; outage = !ok;
+        }
+        CHECK(lost <= 22 && writes == 2 && sent4 > 450, "no card: %d late of 480 (every one before 7.07), %d flash writes, %d on 4G later, %d checks", lost, writes, sent4, full);
+        int tries = 0;      /* Nothing gets through on 2G: 4G is looked for every 4th slot */
+        for (int slot = 1; slot <= 96; slot++) { net_policy_t n; net_policy_no_file(&n, true, slot, true); tries += net_policy_plan(&n).full_probe; }
+        CHECK(tries == 24, "no card, outage: 4G tried %d times a day", tries);
+        net_policy_t n; net_policy_no_file(&n, false, 24, true); net_plan_t pl = net_policy_plan(&n);
+        CHECK(pl.search_4g && n.primary == NET_4G && pl.wait_4g_sec == NET_4G_WAIT_UNKNOWN_SEC, "no card, nothing noted: as before");
+    }
+
     /* Older files */
     net_policy_t p;
     net_policy_parse(&p, "13\r\n");

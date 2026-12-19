@@ -43,7 +43,8 @@ typedef struct __attribute__((packed)) {
     char numbers[REMOTE_MAX_NUMBERS][11];   /* Office numbers, last 10 digits; empty slots "" */
     uint32_t erase_n;           /* 7.07: the last office ERASE_DATA taken (its number, and when it was made); was reserved, 0 */
     uint32_t erase_at;
-    uint8_t reserved[49];
+    uint8_t use_2g;             /* 7.07: 1: 4G registers here but can't send. Used only with no card (RATMODE.DAT) */
+    uint8_t reserved[48];
     uint32_t crc;
 } remote_settings_t;
 _Static_assert(sizeof(remote_settings_t) == 256, "remote settings must be one 256-byte page");
@@ -53,6 +54,9 @@ bool flash_nvram_set_remote(const remote_settings_t *in);
  * 0, 0 takes the note back. */
 bool flash_nvram_erase_noted(uint32_t n, uint32_t at);
 bool flash_nvram_note_erase(uint32_t n, uint32_t at);
+/* 7.07: written only when it changes */
+bool flash_nvram_get_use_2g(void);
+bool flash_nvram_set_use_2g(bool on);
 
 void flash_nvram_init(void);
 /* What flash_nvram_init found, to log once the card is up */

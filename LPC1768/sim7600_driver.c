@@ -85,6 +85,12 @@ void sim7600_note_slot_delivery(bool delivered, bool network_fault)
     if (s_net_mode == 0 || s_rat_unsure) {
         return;
     }
+    /* 7.07: with no card the learning below is lost at power-off, and every slot tried 4G first (1961, 19 Dec
+     * 2026: 4G registers but refuses data every second slot). So this one thing is kept in flash. A full 4G
+     * check twice a day takes it back: two writes a day at most in normal service. */
+    if (!storage_sd_is_ok() && s_net_mode == NET_4G && (delivered || network_fault)) {
+        flash_nvram_set_use_2g(!delivered);
+    }
     net_policy_t before = s_net;
     net_policy_delivery(&s_net, s_net_mode, delivered, network_fault);
     if (memcmp(&before, &s_net, sizeof(s_net)) != 0) {
@@ -1003,10 +1009,14 @@ bool sim7600_power_on(void)
 
     /* 7. Radio mode, learned per site (net_policy.c): 4G first, for about twice its usual registration
      * time; where 2G is what works, a short 4G look or none, with a full 4G search every 16th power-on.
-     * The state is RATMODE.DAT on SD (fixed length); with no card it starts from the defaults. */
+     * The state is RATMODE.DAT on SD (fixed length); with no card, the one note in flash (7.07). */
     char rat_saved[NET_POLICY_TEXT_LEN + 8] = "";
-    storage_state_load(RAT_MODE_FILENAME, rat_saved, sizeof(rat_saved));
-    net_policy_parse(&s_net, rat_saved);
+    if (storage_state_load(RAT_MODE_FILENAME, rat_saved, sizeof(rat_saved))) {
+        net_policy_parse(&s_net, rat_saved);
+    } else {
+        const flash_log_page_t *last = flash_log_newest_record();
+        net_policy_no_file(&s_net, flash_nvram_get_use_2g(), last ? last->slot_id : 0, flash_log_in_outage());
+    }
     char old_op[6];
     memcpy(old_op, s_net.op, sizeof(old_op));
     if (net_policy_set_operator(&s_net, imsi)) {

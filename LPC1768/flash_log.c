@@ -331,6 +331,11 @@ void flash_log_note_delivery(uint32_t record_seq, bool delivered)
     }
 }
 
+bool flash_log_in_outage(void)
+{
+    return s_undelivered_from != 0;
+}
+
 bool flash_log_outage_unsettled(void)
 {
     return s_undelivered_from == 0 && s_newest_outage > s_drained_seq;

@@ -53,6 +53,8 @@ const flash_log_page_t *flash_log_last_delivered(void);
 
 /* An outage ended and nothing has yet recorded that its records are all resent */
 bool flash_log_outage_unsettled(void);
+/* 7.07: the last record the server should have had did not get there */
+bool flash_log_in_outage(void);
 /* Everything from past outages has been delivered */
 void flash_log_note_drained(void);
 /* The card holding the queue has failed: queue those outages' records here. Returns how many. */
