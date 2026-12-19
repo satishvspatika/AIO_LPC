@@ -507,19 +507,20 @@ bool flash_nvram_note_erase(uint32_t n, uint32_t at)
     return note_save();
 }
 
-bool flash_nvram_get_use_2g(void)
+bool flash_nvram_get_use_2g(uint32_t sim)
 {
     const remote_settings_t *r = (const remote_settings_t *)REMOTE_PAGE_ADDR;
-    return r->magic == REMOTE_MAGIC && r->crc == remote_crc(r) && r->use_2g == 1;
+    return r->magic == REMOTE_MAGIC && r->crc == remote_crc(r) && r->use_2g == 1 && r->use_2g_sim == sim;
 }
 
-bool flash_nvram_set_use_2g(bool on)
+bool flash_nvram_set_use_2g(bool on, uint32_t sim)
 {
-    if (flash_nvram_get_use_2g() == on) {
+    if (flash_nvram_get_use_2g(sim) == on) {
         return true;    /* Spares the sector */
     }
     vTaskSuspendAll();
     flash_nvram_get_remote(&s_note);
     s_note.use_2g = on ? 1 : 0;
+    s_note.use_2g_sim = sim;
     return note_save();
 }

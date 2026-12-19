@@ -77,6 +77,8 @@ static bool set_rat_mode(const char *rat_cmd)
 
 static void saved_apn_note_delivery(void);
 
+static uint32_t sim_tag(void);
+
 void sim7600_note_slot_delivery(bool delivered, bool network_fault)
 {
     if (delivered) {
@@ -89,7 +91,7 @@ void sim7600_note_slot_delivery(bool delivered, bool network_fault)
      * 2026: 4G registers but refuses data every second slot). So this one thing is kept in flash. A full 4G
      * check twice a day takes it back: two writes a day at most in normal service. */
     if (!storage_sd_is_ok() && s_net_mode == NET_4G && (delivered || network_fault)) {
-        flash_nvram_set_use_2g(!delivered);
+        flash_nvram_set_use_2g(!delivered, sim_tag());
     }
     net_policy_t before = s_net;
     net_policy_delivery(&s_net, s_net_mode, delivered, network_fault);
@@ -682,6 +684,14 @@ static void sim7600_ntp_sync_step(void)
     }
 }
 
+/* The end of the SIM's number (ICCID), to tell one SIM from another; 0 when it was not read */
+static uint32_t sim_tag(void)
+{
+    const char *id = s_modem_status.iccid;
+    const size_t n = strlen(id);
+    return (uint32_t)strtoul(n > 9 ? id + n - 9 : id, NULL, 10);
+}
+
 /* APN from the SIM (ESP32 get_network rules). An unknown SIM gets airtelgprs.com. */
 /* The SIM's operator, from its ICCID/IMSI: data recovery tries only that operator's APNs */
 typedef enum { APN_OP_UNKNOWN = 0, APN_OP_BSNL, APN_OP_AIRTEL, APN_OP_JIO, APN_OP_VI } apn_op_t;
@@ -1015,7 +1025,7 @@ bool sim7600_power_on(void)
         net_policy_parse(&s_net, rat_saved);
     } else {
         const flash_log_page_t *last = flash_log_newest_record();
-        net_policy_no_file(&s_net, flash_nvram_get_use_2g(), last ? last->slot_id : 0, flash_log_in_outage());
+        net_policy_no_file(&s_net, flash_nvram_get_use_2g(sim_tag()), last ? last->slot_id : 0, flash_log_in_outage());
     }
     char old_op[6];
     memcpy(old_op, s_net.op, sizeof(old_op));
