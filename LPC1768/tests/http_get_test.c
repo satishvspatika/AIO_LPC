@@ -9,8 +9,10 @@ static uint32_t s_ms;
 static portTickType xTaskGetTickCount(void) { return s_ms; }
 static char s_http_req[1024], s_rx_temp[2048], s_get_fail[88];
 static bool s_get_open, s_get_once, s_log_quiet;
-#define OTA_SERVER_HOST "office.name"
-#define OTA_SERVER_IP "10.1.2.3"
+static bool s_bearer_ready = true;
+static char s_active_apn[32] = "apn";
+static int s_activated;
+static bool activate_apn(const char *a) { s_activated += !strcmp(a, "apn"); return true; }
 static const char *s_host = "h";
 static char s_to[4][100], s_req[200];
 static int s_opens, s_asks, s_at, s_quiet;
@@ -66,14 +68,17 @@ int main(void)
     { int len, st; s_at = s_quiet = 0; CHECK(sim7600_http_get("h", 80, "/x", &len, &st) && s_quiet == 0);
       s_get_once = true; s_at = s_quiet = 0; CHECK(sim7600_http_get("h", 80, "/x", &len, &st) && s_quiet == 1); }
     PLAY({400, 900}, {200, 900});                CHECK(go(true) == 200 && s_quiet == 2);
-    /* The office by name; by address when that can't be opened, with the name in the Host line all the same */
-    s_host = OTA_SERVER_HOST;
-    PLAY({200, 900});                            CHECK(go(false) == 200 && strstr(s_to[0], "\"office.name\"") && strstr(s_req, "Host: office.name\r\n"));
-    PLAY({0, 0, true}, {200, 900});              CHECK(go(false) == 200 && strstr(s_to[1], "\"10.1.2.3\"") && strstr(s_req, "Host: office.name\r\n"));
-    PLAY({0, 0, true}, {0, 0, true}, {200, 900}); CHECK(go(false) == 200 && strstr(s_to[2], "\"office.name\""));
-    PLAY({0, 1000}, {200, 900});                 CHECK(go(true) == 200 && strstr(s_to[1], "\"office.name\""));
-    s_host = "set.by.sms";
-    PLAY({0, 0, true}, {200, 900});              CHECK(go(false) == 200 && strstr(s_to[1], "\"set.by.sms\""));
+    /* Always the name it was given, in the connection and in the Host line (as the ESP32 units) */
+    s_host = "office.name";
+    PLAY({0, 0, true}, {0, 0, true}, {200, 900});
+    CHECK(go(false) == 200 && strstr(s_to[0], "\"office.name\"") && strstr(s_to[1], "\"office.name\"") && strstr(s_to[2], "\"office.name\""));
+    CHECK(strstr(s_req, "Host: office.name\r\n") && s_activated == 0);
+    /* The data connection is switched on first when it is not, once */
+    s_bearer_ready = false;
+    PLAY({200, 900});                            CHECK(go(false) == 200 && s_activated == 1 && s_bearer_ready);
+    PLAY({200, 900});                            CHECK(go(false) == 200 && s_activated == 1);
+    s_bearer_ready = false; s_active_apn[0] = '\0';
+    PLAY({200, 900});                            CHECK(go(false) == 200 && s_activated == 1 && !s_bearer_ready);
     printf("%s: http_get_test, %d checks, %d failed\n", s_fails ? "FAILED" : "ALL PASS", s_checks, s_fails);
     return s_fails ? 1 : 0;
 }
