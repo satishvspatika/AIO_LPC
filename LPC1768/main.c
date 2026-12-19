@@ -731,7 +731,7 @@ static void do_requested_erase(void)
         s_erasing = false;
         return;
     }
-    storage_log_debug("ERROR", "All data erased by SMS (VARSHA ERASE_DATA)");
+    storage_log_debug("ERROR", "All data erased (VARSHA ERASE_DATA)");
     data_erase_all();
     s_erasing = false;
 }
@@ -1105,8 +1105,10 @@ static slot_result_t execute_slot_transmission(telemetry_data_t *telem, int *out
 
 #if ENABLE_OTA
         /* Last of all, and only once this slot's record is with the server */
+        if (result == SLOT_SENT || sim7600_still_registered()) {
+            ota_hourly_step(slot_of_day(s_archive_slot_id), result == SLOT_SENT);
+        }
         if (result == SLOT_SENT) {
-            ota_hourly_step(slot_of_day(s_archive_slot_id));
             ota_slot_step(slot_of_day(s_archive_slot_id));
         }
 #endif
@@ -1820,7 +1822,14 @@ static void note_ctrl_clock(void)
  * The modem is switched off with everything else when the slot ends. */
 static void __attribute__((noinline)) sms_only_session(const telemetry_data_t *telem, int32_t slot_id)
 {
-    if (!is_listening_slot(slot_of_day(slot_id))) {
+    const int slot = slot_of_day(slot_id);
+    /* 7.07: and once an hour it asks the office: a unit stopped from there is started again from there */
+#if ENABLE_OTA
+    const bool office = ota_hourly_due(slot);
+#else
+    const bool office = false;
+#endif
+    if (!office && !is_listening_slot(slot)) {
         return;
     }
     bool acquired = false;
@@ -1828,15 +1837,20 @@ static void __attribute__((noinline)) sms_only_session(const telemetry_data_t *t
         acquired = sim7600_acquire(5000);
     }
     if (!acquired) {
-        storage_log_debug("SMS", "Modem busy: no SMS listening this slot");
+        storage_log_debug("SMS", "Modem busy: no SMS or office this slot");
         return;
     }
     sim7600_clear_cancel();
     const portTickType budget_end = xTaskGetTickCount() + (SLOT_SEND_BUDGET_SEC * 1000 / portTICK_RATE_MS);
-    storage_log_debug("SMS", "No record to send this slot: modem on for SMS only");
+    storage_log_debug("SMS", "No record to send this slot: modem on for SMS or office");
     hal_power_heartbeat();
     if (sim7600_power_on()) {
-        sms_listen(telem, xTaskGetTickCount(), budget_end, slot_of_day(slot_id));
+#if ENABLE_OTA
+        if (office) {
+            ota_hourly_step(slot, false);
+        }
+#endif
+        sms_listen(telem, xTaskGetTickCount(), budget_end, slot);
         /* No server answer corrects the clock in a session that sends nothing (VARSHA STOP, CTRL
          * silent): the network's time does. After the window, so the modem has had it by then. */
         sim7600_correct_clock_from_network();

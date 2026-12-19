@@ -33,11 +33,17 @@ print(f"{'FAILED' if bad else 'ALL PASS'}: office_sign_test, {len(lines)} texts"
 EOS
 # Firmware over the air: the download logic (pretend server, card and clock), and the modem reply
 # parser taken as it stands from the driver
-cc $F -DOTA_STOP_BEFORE_SLOT_S_FOR_TEST=330 -I$R/LPC1768/tests/host_stubs -I$R/LPC1768 -o $O/otat $R/LPC1768/tests/ota_test.c $R/LPC1768/ota.c $R/LPC1768/text_scan.c $R/LPC1768/office_sign.c "$KEYDEF" && HOUR_PATH=$O/hour.txt $O/otat | tail -1
+{ sed -n '/^static int office_count/,/^}/p;/^static bool change_run/,/^}/p;/^bool sim7600_office_change/,/^}/p' $R/LPC1768/sim7600_driver.c; } > $O/change_run.inc
+cc $F -DOTA_STOP_BEFORE_SLOT_S_FOR_TEST=330 -I$O -I$R/LPC1768/tests/host_stubs -I$R/LPC1768 -o $O/otat $R/LPC1768/tests/ota_test.c $R/LPC1768/ota.c $R/LPC1768/text_scan.c $R/LPC1768/office_sign.c $R/LPC1768/sms_cmd.c "$KEYDEF" && HOUR_PATH=$O/hour.txt $O/otat | tail -1
 sed -n '/^static size_t __attribute__((noinline)) get_collect/,/^const char \*sim7600_http_get/p' $R/LPC1768/sim7600_driver.c | sed '$d' > $O/get_collect.inc
 cc $F -I$O -o $O/otag $R/LPC1768/tests/ota_get_test.c && $O/otag | tail -1
 # 7.07: the hourly question as the unit wrote it, to the real office page: taken and shown
 bash $R/bench/hourly_test.sh $O $KEY
+# 7.07: the office's commands and a change of the signing key, on the real office page (another test key is the old one)
+OLDKEY=$(printf '5%.0s' $(seq 64))
+cc $F -DUNIT_CFG=1 -DOTA_STOP_BEFORE_SLOT_S_FOR_TEST=330 -I$O -I$R/LPC1768/tests/host_stubs -I$R/LPC1768 -o $O/otold $R/LPC1768/tests/ota_test.c $R/LPC1768/ota.c $R/LPC1768/text_scan.c $R/LPC1768/office_sign.c $R/LPC1768/sms_cmd.c "-DSEC_OFFICE_CMD=\"$OLDKEY\""
+cc $F -DUNIT_CFG=1 -DOTA_STOP_BEFORE_SLOT_S_FOR_TEST=330 -I$O -I$R/LPC1768/tests/host_stubs -I$R/LPC1768 -o $O/otnew $R/LPC1768/tests/ota_test.c $R/LPC1768/ota.c $R/LPC1768/text_scan.c $R/LPC1768/office_sign.c $R/LPC1768/sms_cmd.c "$KEYDEF"
+python3 $R/bench/office_cmd_test.py $O $O/otnew $O/otold $KEY $OLDKEY
 # Health report (v6.9.60): built from a pretend SLOTS.CSV
 cc $F -I$R/LPC1768/tests/host_stubs -I$R/LPC1768 -o $O/hlt $R/LPC1768/tests/health_test.c $R/LPC1768/health.c $R/LPC1768/text_scan.c && $O/hlt | tail -1
 # 7.02: the SD backlog slot after slot against a pretend server, from the firmware's own code

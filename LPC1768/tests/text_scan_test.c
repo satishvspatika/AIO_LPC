@@ -7,7 +7,7 @@
 static long checks, failed;
 static const char *const formats[] = {
     "%d %3s %d %d:%d:%d", "%d/%d/%d,%d:%d:%d", "%23s %19s", "+ICCID: %20s", "%15s", "+CSQ: %d,%d",
-    "+IPADDR: %31s", "%d", "%8lx %8lx %lu %c %c %u t%2u", "%43s %u %1u %5u %1u", "%lu %8lx %8lx", "%u %u", "%u" };
+    "+IPADDR: %31s", "%d", "%8lx %8lx %lu %c %c %u t%2u", "%43s %u %1u %5u %1u", "%lu %8lx %8lx", "%u %u", "%u", "%1u %1u" };
 #define NF (int)(sizeof(formats) / sizeof(formats[0]))
 typedef struct { union { int i; unsigned u; unsigned long l; char s[64]; } v[7]; } out_t;
 
@@ -28,7 +28,7 @@ static int run(int lib, int f, const char *t, out_t *o)
     case 8: return GO(&o->v[0].l, &o->v[1].l, &o->v[2].l, o->v[3].s, o->v[4].s, &o->v[5].u, &o->v[6].u);
     case 9: return GO(o->v[0].s, &o->v[1].u, &o->v[2].u, &o->v[3].u, &o->v[4].u);
     case 10: return GO(&o->v[0].l, &o->v[1].l, &o->v[2].l);
-    case 11: return GO(&o->v[0].u, &o->v[1].u);
+    case 11: case 13: return GO(&o->v[0].u, &o->v[1].u);
     default: return GO(&o->v[0].u);
     }
 #pragma GCC diagnostic pop

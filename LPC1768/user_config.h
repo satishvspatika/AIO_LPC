@@ -205,6 +205,7 @@
 #define OTA_STATE_FILENAME      "OTA.DAT"
 #define OTA_NOW_FILENAME        "OTA.NOW"     /* On the card (any content, or empty): check at every slot (bench) */
 #define OFFICE_MISS_FILENAME    "OTAHOUR.DAT"  /* 7.07: hourly questions in a row the office did not answer */
+#define OFFICE_DONE_FILENAME    "OFFCMD.DAT"  /* 7.07: the last office command run and its answer (ota.c) */
 #define OTA_RETRY_FILENAME      "OTARETRY.DAT" /* v6.9.57: "YYYYMMDD n": the daily check failed, n tries since */
 #define OTA_RETRIES             3             /* Further tries that day after a failed daily check */
 #define OTA_NIGHT_FIRST_SLOT    2             /* 00:30 (v6.9.61; was 01:00): a second check at night (firmware only from v6.9.62) */

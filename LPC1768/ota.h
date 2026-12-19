@@ -2,6 +2,7 @@
  * See ota.c. */
 #ifndef OTA_H
 #define OTA_H
+#include <stdbool.h>
 
 /* After a slot whose record was delivered, with the modem still held and on the network. slot is the
  * slot of the day (0 = 00:00). Usually returns at once: it acts on the unit's daily slot, while a
@@ -20,8 +21,11 @@ void ota_slot_not_sent(int slot, const char *time14);
 
 /* v6.9.64: at the start of every slot: new firmware that delivers no record for 2 h goes back */
 void ota_slot_begin(void);
-/* 7.07: once an hour, after the slot's record: battery, slots sent today and records waiting to the office page */
-void ota_hourly_step(int slot);
+/* 7.07: once an hour, after the slot's record: battery, slots sent today and records waiting to the office page, and
+ * the office's commands. The modem held and on the network. delivered: the slot's record went out. */
+void ota_hourly_step(int slot, bool delivered);
+/* This slot asks (a unit that sends nothing puts its modem on for it) */
+bool ota_hourly_due(int slot);
 /* 7.07: that slot found no network: not counted against new firmware */
 void ota_slot_no_network(void);
 

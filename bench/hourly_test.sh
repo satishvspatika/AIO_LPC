@@ -15,5 +15,4 @@ is "answer" "$(curl -s "$U$Q")" "CMD NONE"
 is "values taken" "$(db 'select hourly from stations')" "$(sed 's/.*&u=//' <<< "$Q")"
 curl -s -c $D/jar -o /dev/null $U/login -d user=admin -d password=testonly
 is "on the station page" "$(curl -s -b $D/jar "$U/s?k=$(db 'select key from stations')" | grep -c "3 waiting, battery 12.60 V")" 1
-is "no commands for an LPC" "$(curl -s -b $D/jar "$U/?tab=commands" | grep -c 'LPC comes later')" 1
 [ $bad = 0 ] && echo "ALL PASS: hourly_test (the unit's question on the real office page)"

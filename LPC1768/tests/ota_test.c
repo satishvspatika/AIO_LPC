@@ -18,6 +18,8 @@
 #include "hal_power.h"
 #include "FreeRTOS.h"
 #include "task.h"
+#include "sms_cmd.h"
+#include "intermcu_protocol.h"
 #include <setjmp.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -40,7 +42,7 @@ static float s_rain_live = 0.0f;     /* v6.9.63: rain so far in this slot (CTRL 
 static uint32_t s_running = 0x11111111UL;
 static bool s_trial = false, s_sd_ok = true;
 static uint32_t s_backlog = 0;
-static const char *s_station = "001922";
+static char s_station[12] = "001922";
 bool intermcu_get_telemetry(telemetry_data_t *out)
 {
     memset(out, 0, sizeof(*out));
@@ -90,7 +92,7 @@ bool fw_journal_append(fw_j_type_t type, fw_op_t op, uint8_t arg)
 }
 
 /* ---- card ---- */
-#define FILES 6
+#define FILES 8
 static struct { char name[16]; uint8_t *data; uint32_t size; bool used; } s_files[FILES];
 static int s_open = -1;
 static bool s_card_write_fails = false;
@@ -122,7 +124,21 @@ void storage_log_debug(const char *tag, const char *msg)
 {
     size_t n = strlen(s_log);
     snprintf(s_log + n, sizeof(s_log) - n, "[%s] %s\n", tag, msg);
+    if (getenv("OFFICE_URL")) printf("[%s] %s\n", tag, msg);
 }
+/* ---- 7.07: the office's commands: the firmware's own change_run (sim7600_driver.c) on pretend settings ---- */
+static remote_settings_t s_set = { .numbers = { "9980945474" } };
+static int s_erases = 0, s_runs = 0;
+static char s_sms_reply[160];
+void flash_nvram_get_remote(remote_settings_t *out) { *out = s_set; }
+bool flash_nvram_set_remote(const remote_settings_t *in) { s_set = *in; s_runs++; return true; }
+bool flash_nvram_set_station_id(const char *id) { snprintf(s_station, sizeof(s_station), "%s", id); s_runs++; return true; }
+bool flash_nvram_get_location(int32_t *lat, int32_t *lon) { (void)lat; (void)lon; return true; }
+void hal_power_sync_rtc(const char *ts) { (void)ts; s_runs++; }
+void intermcu_update_time(const char *ts) { (void)ts; }
+bool intermcu_ts14_believable(const char *ts) { (void)ts; return true; }
+void data_erase_request(void) { s_erases++; s_runs++; }
+#include "change_run.inc"
 bool storage_state_load(const char *name, char *out, size_t size)
 {
     if (!s_sd_ok) return false;     /* LPC 7.03: as the firmware's, with no card */
@@ -294,12 +310,31 @@ static int s_fault_kind = 0;
 static bool s_all_pieces_bad = false, s_gone = false;
 static uint32_t s_piece_ms = 500;
 static char s_reply[2100];
+static const char *s_command = "";      /* The office's answer to the first s_commands questions */
+static int s_commands = 0;
+/* The real office page (bench/office_cmd_test.py), with faults on the way */
+static bool s_lose = false, s_forge = false, s_replay = false;
+static const char *office_get(const char *path, int *len, int *status)
+{
+    static char cmd[700], last_set[400];
+    snprintf(cmd, sizeof(cmd), "curl -s -m 5 '%s%s'", getenv("OFFICE_URL"), path);
+    FILE *f = popen(cmd, "r");
+    const size_t n = fread(s_reply, 1, sizeof(s_reply) - 1, f);
+    s_reply[n] = 0; pclose(f);
+    if (s_lose && strstr(path, "&a=")) return NULL;
+    char *set = strstr(s_reply, " SET ");
+    if (set && s_replay && last_set[0]) snprintf(s_reply, sizeof(s_reply), "%s", last_set);
+    else if (set) snprintf(last_set, sizeof(last_set), "%s", s_reply);
+    if (set && s_forge) s_reply[strlen(s_reply) - 2] ^= 1;
+    *status = 200; *len = (int)strlen(s_reply);
+    return s_reply;
+}
 const char *sim7600_http_get(const char *host, uint16_t port, const char *path, int *len, int *status)
 {
     s_asked_set = !strcmp(host, "10.1.2.3");
     CHECK(s_asked_set ? port == 8080 && file_find("OTASRV.DAT") >= 0 : !strcmp(host, OTA_SERVER_HOST) && port == 80);
     CHECK(s_open < 0 || strncmp(path, "/lpc/check", 10));
-    CHECK(strlen(path) < 440);
+    CHECK(strlen(path) < 459);
     s_get_calls++;
     *len = 0; *status = 0;
     if (s_server_dead || (s_asked_set ? s_set_dead : s_builtin_dead)) { s_tick += 15000; return NULL; }
@@ -318,7 +353,8 @@ const char *sim7600_http_get(const char *host, uint16_t port, const char *path, 
         s_hour_calls++;
         snprintf(s_last_hour, sizeof(s_last_hour), "%s", path);
         s_tick += 1500;
-        snprintf(s_reply, sizeof(s_reply), "CMD NONE\n"); *status = 200; *len = 9;
+        if (getenv("OFFICE_URL")) return office_get(path, len, status);
+        snprintf(s_reply, sizeof(s_reply), "%s\n", s_hour_calls <= s_commands ? s_command : "CMD NONE"); *status = 200; *len = (int)strlen(s_reply);
         return s_reply;
     }
     CHECK(!s_once);
@@ -418,8 +454,31 @@ static char phase(void)
     return (storage_state_load(OTA_STATE_FILENAME, text, sizeof(text)) && strlen(text) >= 27) ? text[26] : '?';
 }
 
+static int office_unit(void)
+{
+    char line[80];
+    int slot, sent;
+    fresh(); s_backlog = 3;
+    setvbuf(stdout, NULL, _IOLBF, 0);
+    while (fgets(line, sizeof(line), stdin)) {
+        if (sscanf(line, "slot %d %d", &slot, &sent) == 2) {
+            s_hour_calls = s_runs = 0;
+            set_clock(1, 10);
+            ota_hourly_step(slot, sent);
+            s_check_calls = 0;
+            if (sent) ota_slot_step(slot);
+            printf("END asked=%d runs=%d stopped=%d mode=%d s2=%s:%u%s erases=%d id=%s checks=%d due=%d\n", s_hour_calls, s_runs, s_set.sending_stopped,
+                   s_set.server_mode, s_set.s2_host, (unsigned)s_set.s2_port, s_set.s2_path, s_erases, s_station, s_check_calls, ota_hourly_due(slot + 1));
+        }
+        s_lose = !strcmp(line, "lose\n"); s_forge = !strcmp(line, "forge\n"); s_replay = !strcmp(line, "replay\n");
+        if (!strncmp(line, "card ", 5)) s_sd_ok = line[5] == '1';
+    }
+    return s_fails ? 1 : 0;
+}
+
 int main(void)
 {
+    if (getenv("OFFICE_URL")) return office_unit();
     new_firmware(340936, 1);
 
     /* 1. When it asks at all */
@@ -899,27 +958,44 @@ int main(void)
 
     /* 7.07: the hourly question: 24 a day, one slot in four by station number (1922: 2) */
     fresh(); s_hour_calls = 0; s_backlog = 3;
-    for (int k = 0; k < 96; k++) { set_clock(1, 10); ota_hourly_step(k); if (k < 2) CHECK(s_hour_calls == 0); if (k == 2) CHECK(s_hour_calls == 1); }
-    CHECK(s_hour_calls == 24 && strstr(s_last_hour, "/lpc/cmd?id=001922&p=") && strstr(s_last_hour, "&v=" FIRMWARE_VERSION "&z=20261117130110"));
+    for (int k = 0; k < 96; k++) { set_clock(1, 10); ota_hourly_step(k, true); if (k < 2) CHECK(s_hour_calls == 0); if (k == 2) CHECK(s_hour_calls == 1); }
+    CHECK(s_hour_calls == 24 && strstr(s_last_hour, "/lpc/cmd?id=001922&p=") && strstr(s_last_hour, "&v=" FIRMWARE_VERSION "&z=1117130110"));
     CHECK(strstr(s_last_hour, "&u=12.60,20261118,21,3") && strlen(strstr(s_last_hour, "&h=")) == 3 + 16 + strlen("&u=12.60,20261118,21,3"));
     if (getenv("HOUR_PATH")) { FILE *f = fopen(getenv("HOUR_PATH"), "w"); if (f) { fputs(s_last_hour, f); fclose(f); } }
     /* Not on trial, not close to the next slot */
-    s_hour_calls = 0; s_trial = true; ota_hourly_step(2); s_trial = false; set_clock(12, 30); ota_hourly_step(2); CHECK(s_hour_calls == 0);
-    set_clock(11, 50); ota_hourly_step(2); CHECK(s_hour_calls == 1);
+    s_hour_calls = 0; s_trial = true; ota_hourly_step(2, true); s_trial = false; set_clock(12, 30); ota_hourly_step(2, true); CHECK(s_hour_calls == 0);
+    set_clock(11, 50); ota_hourly_step(2, true); CHECK(s_hour_calls == 1);
     /* No answer: 4 times, then quiet until a check or SEND STATUS gets through */
-    fresh(); s_server_dead = true; for (int k = 0; k < 10; k++) { set_clock(1, 10); ota_hourly_step(2); }
+    fresh(); s_server_dead = true; for (int k = 0; k < 10; k++) { set_clock(1, 10); ota_hourly_step(2, true); }
     CHECK(s_get_calls == 4);
-    s_server_dead = false; set_clock(1, 10); ota_hourly_step(2); CHECK(s_get_calls == 4);
-    CHECK(ota_keypad_status(&tel, -70, 2, "BSNL")); s_hour_calls = 0; ota_hourly_step(2); CHECK(s_hour_calls == 1);
-    fresh(); s_server_dead = true; for (int k = 0; k < 5; k++) { set_clock(1, 10); ota_hourly_step(2); }
-    s_server_dead = false; step(DAILY); s_hour_calls = 0; set_clock(1, 10); ota_hourly_step(2); CHECK(s_hour_calls == 1);
+    s_server_dead = false; set_clock(1, 10); ota_hourly_step(2, true); CHECK(s_get_calls == 4);
+    CHECK(ota_keypad_status(&tel, -70, 2, "BSNL")); s_hour_calls = 0; ota_hourly_step(2, true); CHECK(s_hour_calls == 1);
+    fresh(); s_server_dead = true; for (int k = 0; k < 5; k++) { set_clock(1, 10); ota_hourly_step(2, true); }
+    s_server_dead = false; step(DAILY); s_hour_calls = 0; set_clock(1, 10); ota_hourly_step(2, true); CHECK(s_hour_calls == 1);
     /* ... and a set address that never answered: the built-in one is asked in the fifth hour, then used */
     fresh(); SET_ADDRESS(); s_set_dead = true;
-    for (int k = 0; k < 5; k++) { set_clock(1, 10); ota_hourly_step(2); CHECK(s_asked_set == (k < 4)); }
+    for (int k = 0; k < 5; k++) { set_clock(1, 10); ota_hourly_step(2, true); CHECK(s_asked_set == (k < 4)); }
     CHECK(file_find(OTA_SERVER_FILENAME) < 0);
     /* With no card it asks all the same (the count is not kept) */
-    fresh(); s_sd_ok = false; s_flash_pending = 7; s_hour_calls = 0; ota_hourly_step(2);
+    fresh(); s_sd_ok = false; s_flash_pending = 7; s_hour_calls = 0; ota_hourly_step(2, true);
     CHECK(s_hour_calls == 1 && strstr(s_last_hour, "20261118,21,7"));
+
+    /* 7.07: "Check for update now": the same slot, records waiting or not; not when the record did not go out */
+    fresh(); s_command = "CMD 7 UPDATE"; s_commands = 1; s_hour_calls = 0; s_backlog = 2; ota_hourly_step(2, true);
+    CHECK(s_hour_calls == 2 && strstr(s_last_hour, "&a=7&r=OK") && !strstr(s_last_hour, "&upd="));
+    CHECK(!step(DAILY + 1)); CHECK(s_check_calls == 1); CHECK(!step(DAILY + 1)); CHECK(s_check_calls == 1);
+    fresh(); s_hour_calls = 0; ota_hourly_step(2, false); CHECK(strstr(s_last_hour, "&a=7&r=OK&upd=NO")); CHECK(!step(DAILY + 1)); CHECK(s_check_calls == 0);
+    /* An endless row of commands: 4 in a slot, then the next 4 slots ask, then once an hour again */
+    fresh(); s_command = "CMD 9 STATUS"; s_commands = 99; s_hour_calls = 0; ota_hourly_step(2, true); CHECK(s_hour_calls == 5);
+    s_commands = 0;
+    for (int k = 3; k < 10; k++) { s_hour_calls = 0; set_clock(1, 10); ota_hourly_step(k, true); CHECK(s_hour_calls == (k < 7)); }
+    /* Close to the next slot no command is begun; nonsense, and one this firmware does not know */
+    fresh(); s_commands = 1; s_hour_calls = 0; set_clock(12, 0); ota_hourly_step(2, true); CHECK(s_hour_calls == 1);
+    static const char *const odd[] = { "CMD", "CMD ", "CMD x SET", "CMD 0 STATUS", "CMD 5", "OTA NONE", "<html>CMD 4 STOP" };
+    for (unsigned i = 0; i < sizeof(odd) / sizeof(odd[0]); i++) { fresh(); s_command = odd[i]; s_commands = 1; s_hour_calls = s_runs = 0; ota_hourly_step(2, true); CHECK(s_hour_calls == 1 && s_runs == 0); }
+    fresh(); s_command = "CMD 5 FLY"; s_hour_calls = 0; ota_hourly_step(2, true); CHECK(strstr(s_last_hour, "&a=5&r=UNKNOWN"));
+    static const char *const unsign[] = { "CMD 6 SET", "CMD 6 SET ", "CMD 6 SET 12 STOP", "CMD 6 SET 12 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef STOP" };
+    for (unsigned i = 0; i < 4; i++) { fresh(); s_command = unsign[i]; s_hour_calls = s_runs = 0; ota_hourly_step(2, true); CHECK(s_runs == 0 && strstr(s_last_hour, i ? "&a=6&r=BADSIG&gb=" : "&a=6&r=UNKNOWN")); }
 
     printf("%s: ota_test, %d checks, %d failed\n", s_fails ? "FAILED" : "ALL PASS", s_checks_run, s_fails);
     return s_fails ? 1 : 0;

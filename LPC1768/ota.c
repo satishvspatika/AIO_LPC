@@ -345,18 +345,37 @@ static srv_choice_t ota_server_into(char *host_out, size_t host_size, uint16_t *
 /* 7.07: the hourly question stops after this many in a row with no answer (a SIM that blocks the office would spend
  * most of a minute on it, 24 times a day) until a check or a SEND STATUS gets through */
 #define OFFICE_QUIET_AFTER  4
-#define OFFICE_NEEDS_S      180     /* Not asked this close to the next slot */
+#define OFFICE_NEEDS_S      180     /* Not asked, and no command begun, this close to the next slot */
+#define OFFICE_FOLLOW       4       /* Slots that ask after a command or a SEND STATUS */
+#define OFFICE_CMD_MAX      4       /* Commands a slot */
 
-static unsigned office_misses(char *text, size_t text_size)
+/* OTAHOUR.DAT: "<misses> <slots>": questions in a row with no answer, and slots that still ask after a command or a
+ * SEND STATUS (somebody is at work on this station). Always 5 characters: written over in place. */
+typedef struct {
+    unsigned misses, follow;
+} office_t;
+
+static void office_load(office_t *o, char *text, size_t text_size)
 {
-    unsigned n = 0;
-    return (storage_state_load(OFFICE_MISS_FILENAME, text, text_size) && text_scan(text, "%u", &n) == 1) ? n : 0;
+    o->misses = o->follow = 0;
+    if (storage_state_load(OFFICE_MISS_FILENAME, text, text_size)) {
+        text_scan(text, "%1u %1u", &o->misses, &o->follow);
+    }
+}
+
+static void office_save(const office_t *o, char *text, size_t text_size)
+{
+    snprintf(text, text_size, "%u %u\r\n", o->misses, o->follow);
+    storage_state_save(OFFICE_MISS_FILENAME, text);
 }
 
 static void office_reached(char *text, size_t text_size)
 {
-    if (office_misses(text, text_size) != 0) {
-        storage_state_delete(OFFICE_MISS_FILENAME);
+    office_t o;
+    office_load(&o, text, text_size);
+    if (o.misses != 0) {
+        o.misses = 0;
+        office_save(&o, text, text_size);
     }
 }
 
@@ -790,7 +809,8 @@ bool ota_keypad_status(const telemetry_data_t *telem, int csq_dbm, int net, cons
     }
     ota_server_note(asked, ok, kp_text, sizeof(kp_text));
     if (ok) {
-        office_reached(kp_text, sizeof(kp_text));
+        const office_t o = { 0, OFFICE_FOLLOW };    /* The next slots ask for commands */
+        office_save(&o, kp_text, sizeof(kp_text));
     }
     s_keypad_result = ok ? 1 : 0;
     return ok;
@@ -804,53 +824,227 @@ static long seconds_left_at(const char *t)
     return (15 - two_digits(t + 10) % 15) * 60 - two_digits(t + 12);
 }
 
-/* 7.07 (user, 19 Dec 2026), as the AIO9 ESP32 units: once an hour the unit tells the office page its battery, the
- * slots of the MET day sent so far and the records waiting: the units' question for commands,
+/* ---- the hourly question and the office's commands (7.07, user, 19 Dec 2026), as the AIO9 ESP32 units ----
+ * Once an hour (the slot by station number), and in the OFFICE_FOLLOW slots after a command or a SEND STATUS:
  *   GET /lpc/cmd?id=&p=&v=&z=<16 hex, new each time>&h=<signature>&u=<battery>,<MET day>,<sent>,<waiting>
- * The modem is on for the slot's record anyway. The answer is "CMD NONE": the office gives an LPC no commands yet.
- * The hour's slot is by station number. One try: the values go again in an hour. */
-void ota_hourly_step(int slot)
+ * "CMD NONE", or a command. Its answer goes with the next question, which may bring the next one:
+ *   CMD <n> STATUS|GPS|CONFIG|UPDATE                     ->  &a=<n>&r=OK&<field>=<value>...
+ *   CMD <n> SET <made at> <HMAC-SHA256> <SMS text>       ->  &a=<n>&r=OK|FAIL&m=<what happened>&g=<signature>
+ * The link is plain HTTP: one that changes something is signed for this station and this question (z), so one made
+ * up, altered, for another station or recorded earlier is refused (r=BADSIG). It is noted on the card before it
+ * runs: given again (its answer was lost, or the unit restarted) it is answered, not run again.
+ * Asked also when this slot's record was not delivered, and by a stopped unit: a wrong server setting or a STOP
+ * from the office can be undone from there. */
+static bool s_update_asked = false;     /* "Check for update now": ota_slot_step, same slot */
+static char s_id[12], s_z[17], s_sig[65];
+static char s_said[300];                /* A text to sign, or the note of the last command */
+static char s_answer[300], s_msg[160];
+
+static bool office_hour(int slot)
 {
-    static char said[48], sig[65], values[40], z[17];
-    const char *stn_id = flash_nvram_get_station_id();
-    if ((unsigned)(slot + 96) % 4U != (unsigned)(strtoul(stn_id, NULL, 10) % 4U) || fw_app_trial_unconfirmed() ||
-        !intermcu_get_telemetry(&s_now) || strlen(s_now.present_time) < 14 ||
+    return (unsigned)(slot + 96) % 4U == (unsigned)(strtoul(flash_nvram_get_station_id(), NULL, 10) % 4U);
+}
+
+bool ota_hourly_due(int slot)
+{
+    office_t o;
+    office_load(&o, s_text, sizeof(s_text));
+    return (office_hour(slot) || o.follow != 0) && o.misses < OFFICE_QUIET_AFTER && !fw_app_trial_unconfirmed();
+}
+
+/* The question into s_path, with a new number in s_z. False: this build has no key */
+static bool office_question(void)
+{
+    snprintf(s_z, sizeof(s_z), "%.10s%06lx", s_now.present_time + 4, (unsigned long)(xTaskGetTickCount() & 0xFFFFFFUL));
+    snprintf(s_said, sizeof(s_said), "AIO9Q1|%s|%s", s_id, s_z);
+    if (!office_sign(s_said, s_sig)) {
+        return false;
+    }
+    snprintf(s_path, sizeof(s_path), "/lpc/cmd?id=%s&p=%d&v=%s&z=%s&h=%.16s", s_id, (int)UNIT_CFG, FIRMWARE_VERSION, s_z, s_sig);
+    return true;
+}
+
+static void path_add(const char *text)
+{
+    const size_t used = strlen(s_path);
+    snprintf(s_path + used, sizeof(s_path) - used, "%s", text);
+}
+
+#define OFFICE_NOTE_FORMAT  "%010lu %010lu %c %-150.150s\r\n"    /* Fixed length: overwritten in place */
+#define OFFICE_NOTE_TEXT    24
+
+/* "SET <made at> <64 hex> <text>": p is after "SET ". asked_z: the number the question had */
+static void office_change(unsigned long n, const char *p, const char *asked_z)
+{
+    char *sig;
+    const unsigned long at = strtoul(p, &sig, 10);
+    unsigned diff = 1;
+    if (*sig == ' ' && strlen(sig) > 66 && sig[65] == ' ' &&
+        snprintf(s_said, sizeof(s_said), "AIO9CMD1|%s|%s|%lu|%lu|%s", s_id, asked_z, n, at, sig + 66) < (int)sizeof(s_said) &&
+        office_sign(s_said, s_sig)) {
+        diff = 0;
+        for (int i = 0; i < 64; i++) {
+            diff |= (unsigned)(sig[1 + i] ^ s_sig[i]);
+        }
+    }
+    if (diff != 0) {
+        ota_log("ERROR", "Office command refused: signature wrong");
+        snprintf(s_said, sizeof(s_said), "AIO9BAD1|%lu", n);
+        office_sign(s_said, s_sig);
+        snprintf(s_text, sizeof(s_text), "&a=%lu&r=BADSIG&gb=%.32s", n, s_sig);
+        path_add(s_text);
+        return;
+    }
+    const char *text = sig + 66;
+    bool ok = false;
+    char *e;
+    if (storage_state_load(OFFICE_DONE_FILENAME, s_said, sizeof(s_said)) && strlen(s_said) > OFFICE_NOTE_TEXT &&
+        strtoul(s_said, &e, 10) == n && strtoul(e, NULL, 10) == at) {
+        ota_log("OTA", "Office command done already: answered again");
+        ok = (s_said[OFFICE_NOTE_TEXT - 2] == 'K');
+        snprintf(s_msg, sizeof(s_msg), "%.150s", s_said + OFFICE_NOTE_TEXT);
+        for (size_t l = strlen(s_msg); l > 0 && (unsigned char)s_msg[l - 1] <= ' '; l--) {
+            s_msg[l - 1] = '\0';
+        }
+    } else {
+        snprintf(s_said, sizeof(s_said), OFFICE_NOTE_FORMAT, n, at, 'F', "NO RESULT: the unit restarted while doing it");
+        if (!storage_state_save(OFFICE_DONE_FILENAME, s_said) && strncmp(text, "ERASE", 5) == 0) {
+            /* The others may run twice; this one would also take the records made since */
+            snprintf(s_msg, sizeof(s_msg), "STN %s NOT ERASED: no SD card to note it on. Send it by SMS", s_id);
+        } else {
+            ok = sim7600_office_change(text, s_msg, sizeof(s_msg));
+            snprintf(s_said, sizeof(s_said), OFFICE_NOTE_FORMAT, n, at, ok ? 'K' : 'F', s_msg);
+            storage_state_save(OFFICE_DONE_FILENAME, s_said);
+        }
+    }
+    snprintf(s_text, sizeof(s_text), "&a=%lu&r=%s&m=", n, ok ? "OK" : "FAIL");
+    path_add(s_text);
+    /* The answer's text, cut where the path would be full: signed as it goes */
+    size_t used = strlen(s_path);
+    for (char *c = s_msg; *c; c++) {
+        if (used + 3 + sizeof("&g=") + 32 > sizeof(s_path)) {
+            *c = '\0';
+            break;
+        }
+        const bool plain = (*c >= '0' && *c <= '9') || (*c >= 'A' && *c <= 'Z') || (*c >= 'a' && *c <= 'z') || *c == '.' || *c == '-';
+        used += (size_t)snprintf(s_path + used, sizeof(s_path) - used, plain ? "%c" : "%%%02X", (unsigned char)*c);
+    }
+    snprintf(s_said, sizeof(s_said), "AIO9ANS1|%lu|%lu|%s|%s", n, at, ok ? "OK" : "FAIL", s_msg);
+    office_sign(s_said, s_sig);
+    snprintf(s_path + used, sizeof(s_path) - used, "&g=%.32s", s_sig);
+}
+
+static void office_show(unsigned long n, const char *name, bool delivered, uint32_t pending)
+{
+    static remote_settings_t r;
+    snprintf(s_text, sizeof(s_text), "&a=%lu&r=OK", n);
+    if (strcmp(name, "STATUS") == 0) {
+        path_add(s_text);
+        path_add(health_query(&s_now, pending));
+    } else if (strcmp(name, "GPS") == 0) {      /* The saved one, as by SMS: a search is the keypad's */
+        path_add(s_text);
+        path_add(flash_nvram_get_location(NULL, NULL) ? "&fix=SAVED" : "&fix=NONE");
+        path_add(health_query(&s_now, pending));
+    } else if (strcmp(name, "CONFIG") == 0) {
+        int nums = 0;
+        path_add(s_text);
+        flash_nvram_get_remote(&r);
+        for (int i = 0; i < REMOTE_MAX_NUMBERS; i++) {
+            nums += (r.numbers[i][0] != '\0');
+        }
+        snprintf(s_text, sizeof(s_text), "&unit=" UNIT_NAME "&img=%08lX&mode=%u&srv=%.43s:%u&nums=%d&stop=%d", (unsigned long)fw_app_running_crc(),
+                 (unsigned)r.server_mode, s_host, (unsigned)s_port, nums, r.sending_stopped ? 1 : 0);
+        path_add(s_text);
+        if (r.s2_host[0]) {
+            snprintf(s_text, sizeof(s_text), "&s2=%.47s:%u", r.s2_host, (unsigned)r.s2_port);
+            path_add(s_text);
+        }
+    } else if (strcmp(name, "UPDATE") == 0) {
+        s_update_asked = delivered;             /* New firmware must deliver a record to stay */
+        path_add(s_text);
+        path_add(delivered ? "" : "&upd=NO");
+    } else {
+        snprintf(s_text, sizeof(s_text), "&a=%lu&r=UNKNOWN", n);
+        path_add(s_text);
+    }
+}
+
+void ota_hourly_step(int slot, bool delivered)
+{
+    static char values[40], asked_z[17];
+    office_t o;
+    s_update_asked = false;
+    if (!ota_hourly_due(slot) || !intermcu_get_telemetry(&s_now) || strlen(s_now.present_time) < 14 ||
         seconds_left_at(s_now.present_time) < OFFICE_NEEDS_S) {
         return;
     }
+    snprintf(s_id, sizeof(s_id), "%.11s", flash_nvram_get_station_id());     /* SET_STN_ID may change it below */
     const uint32_t pending = storage_sd_is_ok() ? storage_backlog_get_pending_count() : flash_log_pending_count();
-    /* The number used once: the time to the second, and the tick */
-    snprintf(z, sizeof(z), "%.14s%02x", s_now.present_time, (unsigned)(xTaskGetTickCount() & 0xFFU));
-    snprintf(said, sizeof(said), "AIO9Q1|%.12s|%s", stn_id, z);
-    if (!office_sign(said, sig) || !health_hourly(&s_now, pending, values, sizeof(values))) {
+    if (!office_question() || !health_hourly(&s_now, pending, values, sizeof(values))) {
         return;
     }
-    const unsigned misses = office_misses(s_text, sizeof(s_text));
-    if (misses >= OFFICE_QUIET_AFTER) {
-        ota_log("OTA", "OTA: hourly values held: office not reached lately");
-        return;
+    path_add("&u=");
+    path_add(values);
+    office_load(&o, s_text, sizeof(s_text));
+    const office_t was = o;
+    if (o.follow != 0) {
+        o.follow--;
     }
     const srv_choice_t asked = ota_server_into(s_host, sizeof(s_host), &s_port, s_text, sizeof(s_text));
-    snprintf(s_path, sizeof(s_path), "/lpc/cmd?id=%.12s&p=%d&v=%s&z=%s&h=%.16s&u=%s", stn_id, (int)UNIT_CFG,
-             FIRMWARE_VERSION, z, sig, values);
-    int len = 0, status = 0;
-    hal_power_heartbeat();
-    wd_checkin();
-    sim7600_http_get_once(true);
-    const char *body = sim7600_http_get(s_host, s_port, s_path, &len, &status);
-    sim7600_http_get_once(false);
-    const bool ok = body && status == 200 && strncmp(body, "CMD ", 4) == 0;
-    sim7600_http_get_close();       /* The check after it may go to another address */
-    if (ok) {
-        office_reached(s_text, sizeof(s_text));
-        snprintf(s_text, sizeof(s_text), "OTA: hourly values sent: %s", values);
-    } else {
-        snprintf(s_text, sizeof(s_text), "%u\r\n", misses + 1U);
-        storage_state_save(OFFICE_MISS_FILENAME, s_text);
-        snprintf(s_text, sizeof(s_text), "OTA: hourly values: no answer (HTTP %d) %.88s", status, sim7600_http_get_fail_text());
+    for (int done = 0;; done++) {
+        const char *body = NULL;
+        int len = 0, status = 0;
+        sim7600_http_get_once(true);
+        for (int t = 0; t < (done ? 2 : 1) && !body; t++) {     /* An answer is worth a second try */
+            hal_power_heartbeat();
+            wd_checkin();
+            body = sim7600_http_get(s_host, s_port, s_path, &len, &status);
+        }
+        sim7600_http_get_once(false);
+        const bool ok = body && status == 200 && strncmp(body, "CMD ", 4) == 0;
+        snprintf(s_answer, sizeof(s_answer), "%s", ok ? body : "");     /* Before the modem's buffer is used again */
+        s_answer[strcspn(s_answer, "\r\n")] = '\0';
+        if (!ok) {
+            snprintf(s_text, sizeof(s_text), "OTA: hourly values: no answer (HTTP %d) %.88s", status, sim7600_http_get_fail_text());
+            ota_log("OTA", s_text);
+            o.misses++;
+        } else {
+            o.misses = 0;
+        }
+        if (done == 0) {    /* Before a command runs: SET_OTA_SERVER changes the address */
+            if (ok) {
+                snprintf(s_text, sizeof(s_text), "OTA: hourly values sent: %s", values);
+                ota_log("OTA", s_text);
+            }
+            if (ota_server_note(asked, ok, s_text, sizeof(s_text))) {
+                o.misses = 0;       /* The built-in office is asked from now on */
+            }
+        }
+        char *name;
+        const unsigned long n = ok ? strtoul(s_answer + 4, &name, 10) : 0;
+        if (n == 0 || *name != ' ') {
+            break;
+        }
+        o.follow = OFFICE_FOLLOW;
+        if (done >= OFFICE_CMD_MAX || !intermcu_get_telemetry(&s_now) || seconds_left_at(s_now.present_time) < OFFICE_NEEDS_S) {
+            ota_log("OTA", "The office has another command: next slot");
+            break;
+        }
+        name++;
+        snprintf(s_text, sizeof(s_text), "Office command %lu: %.12s", n, name);
+        ota_log("OTA", s_text);
+        snprintf(asked_z, sizeof(asked_z), "%s", s_z);
+        office_question();          /* Its answer goes with the next question */
+        if (strncmp(name, "SET ", 4) == 0) {
+            office_change(n, name + 4, asked_z);
+        } else {
+            office_show(n, name, delivered, pending);
+        }
     }
-    ota_log("OTA", s_text);
-    ota_server_note(asked, ok, s_text, sizeof(s_text));
+    sim7600_http_get_close();       /* The check after it may go to another address */
+    if (o.misses != was.misses || o.follow != was.follow) {
+        office_save(&o, s_text, sizeof(s_text));
+    }
 }
 
 void ota_slot_step(int slot)
@@ -862,7 +1056,9 @@ void ota_slot_step(int slot)
     const char *stn_id = flash_nvram_get_station_id();
     const char *t = telem->present_time;
     const uint32_t running = fw_app_running_crc();
-    bool due = check_slot(slot);
+    const bool asked_now = s_update_asked;      /* 7.07: "Check for update now" on the office page */
+    s_update_asked = false;
+    bool due = check_slot(slot) || asked_now;
 
     if (strlen(t) < 14) {
         return;
@@ -897,7 +1093,7 @@ void ota_slot_step(int slot)
         ota_log("OTA", fstate_usable() ? "OTA: no SD card: checking in, any update goes to flash"
                                        : "OTA: no SD card: checking in (no update: flash sector 8 not free)");
     }
-    if (pending != 0 && !report && s_st.phase != 'I' && s_st.phase != 'i') {
+    if (pending != 0 && !report && !asked_now && s_st.phase != 'I' && s_st.phase != 'i') {
         snprintf(s_text, sizeof(s_text), "OTA: check put off: %lu record(s) still to send first", (unsigned long)pending);
         ota_log("OTA", s_text);
         return;

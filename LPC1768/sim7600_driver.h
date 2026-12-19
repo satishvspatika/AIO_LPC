@@ -47,6 +47,8 @@ bool sim7600_post_answered(void);
  * Returns the reply's body (text ending in 0, valid until the next modem call) and its length, or
  * NULL when no complete reply came. *status is the HTTP status when the server answered. */
 /* 7.07: true: one connection try, not three (the hourly question to the office); until set back */
+/* 7.07: a command of the office's page, the text of the SMS without VARSHA. out gets the answer. False: not done */
+bool sim7600_office_change(const char *text, char *out, size_t size);
 void sim7600_http_get_once(bool once);
 const char *sim7600_http_get(const char *host, uint16_t port, const char *path, int *len, int *status);
 void sim7600_http_get_close(void);

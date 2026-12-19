@@ -45,6 +45,9 @@ BIND = os.environ.get("LPCOTA_BIND", "0.0.0.0")
 ADMIN_USER = os.environ.get("LPCOTA_USER", "admin")
 ADMIN_PASSWORD = os.environ.get("LPCOTA_PASSWORD", "")
 CMD_KEY = os.environ.get("LPCOTA_CMD_KEY", "").strip()     # signs the commands that change something (AIO9 secrets.h, SEC_OFFICE_CMD)
+# 19 Dec 2026: the key before it, while units still have it in their firmware (change_key.sh). A station that has signed
+# with the new key is not heard with the old one any more. Out of ota.env once no station uses it (the Commands page says).
+CMD_KEY_OLD = os.environ.get("LPCOTA_CMD_KEY_OLD", "").strip()
 
 SLOT_A_BASE = 0x18000
 SLOT_SIZE = 0x20000
@@ -412,6 +415,8 @@ def init_db():
         # 23 Nov 2026: the last SEND STATUS pressed on the unit (k=1: DWLR-D15-S.28, AIO9 6.63, LPC v6.9.66)
         # 18 Dec 2026 (AIO9 7.07): the unit signs its command question (h=); once one did, unsigned ones are
         # not served signed commands and a BADSIG needs its signature (gb=)
+        if "qkey" not in cols:
+            con.execute("ALTER TABLE stations ADD COLUMN qkey TEXT DEFAULT ''")
         if "qsig" not in cols:
             con.execute("ALTER TABLE stations ADD COLUMN qsig INTEGER DEFAULT 0")
         if "kp" not in cols:
@@ -983,11 +988,11 @@ def ctrl_check(con, st, stn, cc, status, tried, no_card=False):
 # number in the unit's question (z=):  "CMD <n> SET <made at> <signature> <text>". The unit refuses one that is made up, altered, for another
 # station or recorded earlier, runs a number only once, and signs its answer. The text is the SMS without VARSHA.
 COMMANDS = {"STATUS": ("Get status", "Battery, signal, records waiting, faults and sensors as they are now"),
-            "GPS": ("Get location", "A fresh location from the network (takes the unit a minute or two)"),
+            "GPS": ("Get location", "ESP32: a fresh location from the network (takes the unit a minute or two). LPC: the one saved on the unit"),
             "CONFIG": ("Get settings", "Servers, sending mode and firmware build"),
             "UPDATE": ("Check for update now", "The unit looks for its firmware update in the same slot, not at its next twice-a-day check")}
 CMD_FIELDS = ("hs", "bv", "sv", "sig", "net", "op", "q", "sd", "rst", "wdt", "clk", "pon", "gps", "sens", "last", "now", "sim", "mob",
-              "img", "unit", "mode", "s1", "s1t", "s2", "srv", "nums", "stop", "fix")
+              "img", "unit", "mode", "s1", "s1t", "s2", "srv", "nums", "stop", "fix", "upd")
 # name: (title, what it does)
 CHANGES = {"STOP": ("Stop sending", "Records made while stopped stay on the unit and are not sent later, also not after Resume, unless you use Send records again. It still answers here and by SMS"),
            "RESUME": ("Resume sending", "Sends new records again from its next slot. For those made while it was stopped, use Send records again"),
@@ -1011,8 +1016,8 @@ CHANGES = {"STOP": ("Stop sending", "Records made while stopped stay on the unit
                           "Give a USSD code only if you have checked it on a phone with the same kind of SIM (BSNL or Airtel); at most 3 USSD tries a day. "
                           "Firmware 7.07 from 18 Dec on; older units answer that they don't know it"),
            "SET_RF_RES": ("Set rain resolution", "Wipes the unit's records and unsent backlog, then it restarts, as on the keypad. Nothing happens if it is set so already"),
-           "SET_STN_ID": ("Change station ID", "Wipes the unit's records and unsent backlog. It comes back here as a new station"),
-           "ERASE_DATA": ("Erase all data", "Wipes the unit's records and unsent backlog, then it restarts. Nothing can bring them back")}
+           "SET_STN_ID": ("Change station ID", "ESP32: wipes the unit's records and unsent backlog (LPC keeps them). It comes back here as a new station"),
+           "ERASE_DATA": ("Erase all data", "Wipes the unit's records and unsent backlog (an ESP32 then restarts). Nothing can bring them back")}
 # The order on the page. 16 Dec 2026 (user): one area for every command, any number of stations
 CMD_GROUPS = (("Check", ("STATUS", "GPS", "CONFIG", "GET_NUM", "UPDATE", "SIM_NUMBER")),
               ("Change", ("STOP", "RESUME", "SET_TIME", "SET_SERVER_1", "SERVER_1_DEFAULT", "SET_SERVER_MODE", "SET_SERVER_2", "SERVER_2_OFF", "ADD_NUM", "DEL_NUM",
@@ -1027,6 +1032,8 @@ CMD_EXPIRES_S = 48 * 3600
 CMD_OFFERS = 8                  # given to the unit this many times at most: one it can't answer must not run every slot, or hold up the next
 CMD_KEPT = 50                   # commands kept per station
 CMD_FIRST_FIRMWARE = (7, 6)
+CMD_FIRST_LPC = (7, 7)
+CMD_NOT_LPC = ("SET_SERVER_1", "SERVER_1_DEFAULT", "RESEND", "RESTART", "SIM_NUMBER", "SET_RF_RES")     # not in the LPC firmware (no room yet)
 
 
 def heard_at(s):
@@ -1075,20 +1082,26 @@ def unit_cmd(q):
         ver = q.get("v", "")
         if not re.fullmatch(r"[0-9A-Za-z.\-]{1,16}", ver):
             ver = ""
-        row = con.execute("SELECT qsig FROM stations WHERE key=?", (key,)).fetchone()
+        row = con.execute("SELECT qsig, qkey FROM stations WHERE key=?", (key,)).fetchone()
         if row is None:
             return "CMD NONE\n"         # not on the page yet: its first check puts it there
         # AIO9 7.07: a signed question; a station that signed once must always sign (else: unsigned commands only)
-        q_ok = bool(z) and hmac.compare_digest(q.get("h", ""), cmd_sign(f"AIO9Q1|{stn}|{z}")[:16])
+        skey = signed_with(f"AIO9Q1|{stn}|{z}", q.get("h", ""), 16) if z else ""
+        if skey and skey != CMD_KEY and row["qkey"] == key_mark(CMD_KEY):
+            skey = ""                   # it has the new key: somebody else with the old one
+        q_ok = bool(skey)
+        skey = skey or CMD_KEY_OLD or CMD_KEY       # an unsigned question: firmware 7.06, from before the new key
         if not q_ok and (row["qsig"] or "h" in q):
             return "CMD NONE\n"         # not from the unit: nothing changed, nothing handed out
         if q_ok and not row["qsig"]:
             con.execute("UPDATE stations SET qsig=1 WHERE key=?", (key,))
+        if q_ok and row["qkey"] != key_mark(skey):
+            con.execute("UPDATE stations SET qkey=? WHERE key=?", (key_mark(skey), key))
         con.execute("UPDATE stations SET poll_at=?, poll_ver=?, poll_sg=? WHERE key=?", (now, ver, 1 if z else 0, key))
         if q_ok and HOURLY_RE.fullmatch(q.get("u", "")):
             con.execute("UPDATE stations SET hourly=?, hourly_at=? WHERE key=?", (q["u"], now, key))
         bad_ok = q.get("r") != "BADSIG" or not (q_ok or "gb" in q) or (
-            CMD_KEY and hmac.compare_digest(q.get("gb", ""), cmd_sign(f"AIO9BAD1|{q.get('a', '')}")[:32]))
+            CMD_KEY and hmac.compare_digest(q.get("gb", "").encode("utf-8", "replace"), cmd_sign(f"AIO9BAD1|{q.get('a', '')}", skey)[:32].encode()))
         if q_ok and ("sim" in q or "mob" in q):
             note_sim(con, key, q.get("sim", ""), q.get("mob", ""), "unit", now)
         if re.fullmatch(r"[0-9]{1,12}", q.get("a", "")) and "g" not in q and bad_ok:
@@ -1107,13 +1120,26 @@ def unit_cmd(q):
             text = c["arg"]
             if c["cmd"] == "SET_TIME":
                 text = "SET_TIME " + time.strftime("%Y%m%d%H%M%S", time.gmtime(time.time() + 19800 + 2))   # +2 s: on its way
-            sig = cmd_sign(f"AIO9CMD1|{stn}|{z}|{c['id']}|{c['at']}|{text}")
+            sig = cmd_sign(f"AIO9CMD1|{stn}|{z}|{c['id']}|{c['at']}|{text}", skey)
             return f"CMD {c['id']} SET {c['at']} {sig} {text}\n"
         return f"CMD {c['id']} {c['cmd']}\n"
 
 
-def cmd_sign(text):
-    return hmac.new(CMD_KEY.encode(), text.encode(), hashlib.sha256).hexdigest()
+def cmd_sign(text, key):
+    return hmac.new(key.encode(), text.encode(), hashlib.sha256).hexdigest()
+
+
+def signed_with(text, sig, n):
+    """The key sig (its first n digits) was made with: the new one, the one before it, or ''."""
+    for key in (CMD_KEY, CMD_KEY_OLD):
+        if key and hmac.compare_digest(cmd_sign(text, key)[:n].encode(), sig.encode("utf-8", "replace")):
+            return key
+    return ""
+
+
+def key_mark(key):
+    """Says which key, without showing it."""
+    return hashlib.sha256(b"mark|" + key.encode()).hexdigest()[:8] if key else ""
 
 
 def change_answer(con, q, now):
@@ -1125,7 +1151,9 @@ def change_answer(con, q, now):
     m = q.get("m", "")
     if c is None or not re.fullmatch(r"[ -~]{0,200}", m):
         return
-    if not hmac.compare_digest(cmd_sign(f"AIO9ANS1|{c['id']}|{c['at']}|{q['r']}|{m}")[:32].encode(), q["g"].encode("utf-8", "replace")):
+    key = signed_with(f"AIO9ANS1|{c['id']}|{c['at']}|{q['r']}|{m}", q["g"], 32)
+    had = con.execute("SELECT qkey FROM stations WHERE key=?", (c["key"],)).fetchone()
+    if not key or (key != CMD_KEY and had and had["qkey"] == key_mark(CMD_KEY)):
         return
     con.execute("UPDATE commands SET state=?, done_at=?, reply=? WHERE id=?",
                 ("done" if q["r"] == "OK" else "failed", now, json.dumps({"m": m}), c["id"]))
@@ -1141,12 +1169,13 @@ def change_answer(con, q, now):
 
 def command_block(s):
     """Why this station can't take office commands, or ''."""
-    if s["profile"] not in ESP_TYPES or s["profile"] in DWLR_TYPES:
-        return "Office commands are for AIO9 ESP32 stations for now; LPC comes later."
+    if s["profile"] in DWLR_TYPES:
+        return "Office commands are for AIO9 ESP32 and LPC stations, not for DWLR yet."
+    lpc = s["profile"] in LPC_TYPES
     v = version_parts(cmd_version(s))
-    if v and v[0] == "" and v[1] >= CMD_FIRST_FIRMWARE:
+    if v and v[0] == "" and v[1] >= (CMD_FIRST_LPC if lpc else CMD_FIRST_FIRMWARE):
         return ""
-    return f"Needs firmware 7.06 or later; this station runs {cmd_version(s) or 'an unknown version'}."
+    return f"Needs firmware {'7.07' if lpc else '7.06'} or later; this station runs {cmd_version(s) or 'an unknown version'}."
 
 
 def change_block(s):
@@ -1220,7 +1249,7 @@ def change_text(cmd, f, s):
         if not host_ok or len(v["host"]) > 43 or not port_ok:
             return "", "Office server: give a host name or address without http://, and a port 1 to 65535."
         return f"SET_OTA_SERVER {v['host']} {v['port'] or 80}", ""
-    digits = 8 if s["profile"] in BIHAR_ESP else 6
+    digits = 8 if s["profile"] in BIHAR_ESP or s["profile"] == 1 else 6       # 1: LPC Bihar
     if cmd == "SET_STN_ID":
         ok = re.fullmatch(r"[0-9]{1,%d}" % digits, v["id"]) and int(v["id"])
         return (f"SET_STN_ID {v['id']}", "") if ok else ("", f"The station ID is 1 to {digits} digits, not all 0.")
@@ -1258,6 +1287,8 @@ def send_command(cmd, f, keys):
             return f"Not sent: {title} goes to stations of one network at a time (the ticked ones are on different networks)."
         for s in stations:
             why = command_block(s) if cmd in COMMANDS else change_block(s)
+            if not why and cmd in CMD_NOT_LPC and s["profile"] in LPC_TYPES:
+                why = f"LPC units don't have {title} yet."
             if why:
                 cant.append((sid(s), why))
                 continue
@@ -2849,13 +2880,15 @@ def command_reply(c):
         d = json.loads(c["reply"] or "{}")
     except ValueError:
         d = {}
+    if c["cmd"] == "UPDATE" and d.get("upd") == "NO":
+        return "<span class='badt'>Not looked for</span>: the slot's record had not reached the server, or sending is stopped. Send it again after that."
     if c["cmd"] == "UPDATE":
         return "Looked for an update in that slot: see Firmware update on the station's page."
     if c["cmd"] == "GPS":
         if not d.get("gps"):
-            return "<span class='badt'>No location</span>: the network gave none and none is saved."
+            return "<span class='badt'>No location</span>: none is saved" + (" (search for it on the unit's keypad)." if c["profile"] in LPC_TYPES else " and the network gave none.")
         return fmt_health("gps", d["gps"]) + (" <span class='okt'>fresh</span>" if d.get("fix") == "NEW" else
-                                              " <span class='mute'>the saved one: the network gave none now</span>")
+                                              " <span class='mute'>the saved one" + ("" if c["profile"] in LPC_TYPES else ": the network gave none now") + "</span>")
     if c["cmd"] == "CONFIG":
         mode = {"0": "server 1 only", "1": "server 2 only", "2": "both servers"}.get(d.get("mode", ""), d.get("mode", ""))
         trial = {"1": " (new, on trial)", "2": " (set from the office)", "3": " (the new one was given up)"}.get(d.get("s1t", ""), "")
@@ -3087,12 +3120,14 @@ def commands_script(key=""):
     return COMMANDS_JS % json.dumps("/cmd/live" + (f"?k={key}" if key else ""))
 
 
-def command_choice(no_sign=""):
+def command_choice(no_sign="", lpc=False):
     """The command list, its explanation and the fields each command needs. no_sign: why signed ones can't go (one station)."""
     h = ["<select id='ccmd' name='cmd' aria-label='Command'><option value=''>Choose a command…</option>"]
     for group, cmds in CMD_GROUPS:
         h.append(f"<optgroup label='{esc(group)}'>")
         for c in cmds:
+            if lpc and c in CMD_NOT_LPC:
+                continue
             title, tip = (COMMANDS.get(c) or CHANGES[c])[:2]
             h.append(f"<option value='{c}' data-tip='{esc(tip)}.'" + (" data-sign='1'" if c in CHANGES else "")
                      + (" data-one='1'" if c in CMD_ONE else "") + (" data-sure='1'" if c in CMD_SURE else "")
@@ -3136,7 +3171,7 @@ def commands_card(s, rows):
         no_sign = change_block(s)
         h += ("<p class='hint'>The unit takes commands once an hour, and in each of the next 4 slots after a command or a SEND STATUS.</p>"
               f"<form method='post' action='/cmd' id='cform' class='stack' data-one='{esc(sid(s))}'><input type='hidden' name='stn' value='{esc(s['key'])}'>"
-              f"<input type='hidden' name='back' value='/s?k={esc(s['key'])}'><div>{command_choice(no_sign)}"
+              f"<input type='hidden' name='back' value='/s?k={esc(s['key'])}'><div>{command_choice(no_sign, s['profile'] in LPC_TYPES)}"
               + (f"<p class='hint' style='margin:8px 0 0'>Only status, location, settings and update check for now. {esc(no_sign)}</p>" if no_sign else "")
               + f"</div>{COMMAND_SEND}</form>")
     if rows:
@@ -3155,7 +3190,10 @@ def commands_tab():
         return TYPES[s["profile"]].replace("ESP32 · ", "", 1)
     types = sorted({tname(s) for s in stations})
     vers = sorted({cmd_version(s) or "?" for s in stations}, reverse=True)
-    h = ["<div class='here' style='margin-bottom:16px'><h1>Commands</h1></div><div class='card'><form method='post' action='/cmd' id='cform' class='stack'>"
+    old = [sid(s) for s in stations if CMD_KEY_OLD and s["qsig"] and s["qkey"] != key_mark(CMD_KEY)]
+    h = ["<div class='here' style='margin-bottom:16px'><h1>Commands</h1></div>"
+         + (f"<div class='banner'><div><b>New signing key</b><span>{f'Still on the old one: {esc(some_names(old, 20))}. Update their firmware' if old else 'No station uses the old one: take LPCOTA_CMD_KEY_OLD out of ota.env'}.</span></div></div>"
+            if CMD_KEY_OLD else "") + "<div class='card'><form method='post' action='/cmd' id='cform' class='stack'>"
          "<input type='hidden' name='back' value='/?tab=commands'>"
          f"<div><h2 class='cstep'>1. Command</h2>{command_choice()}</div><div><h2 class='cstep'>2. Stations</h2>"
          "<div class='row'><input id='cfind' type='search' placeholder='Find a station' aria-label='Find a station' size='16'>"
@@ -3170,7 +3208,7 @@ def commands_tab():
                  f" data-no='{esc(no)}' data-nosign='{esc(change_block(s))}'><td><input type='checkbox' name='stn' value='{esc(s['key'])}' id='c_{esc(s['key'])}'></td>"
                  f"<td class='nw'><label for='c_{esc(s['key'])}'><b>{esc(sid(s))}</b></label></td><td class='nw'>{esc(tname(s))}</td><td class='nw'>{esc(ver)}</td>"
                  f"<td class='seen'><span data-ck='{esc(s['key'])}'>{esc(when(heard_at(s)))}</span><div class='sub cwhy' style='white-space:normal'></div></td></tr>")
-    h.append("</tbody></table><p class='hint' id='cnone' style='margin:12px 14px' hidden>No station to show. Commands need AIO9 ESP32 firmware 7.06 or later.</p></div>"
+    h.append("</tbody></table><p class='hint' id='cnone' style='margin:12px 14px' hidden>No station to show. Commands need ESP32 firmware 7.06 or LPC firmware 7.07.</p></div>"
              "<div class='row' style='margin-top:10px'><span id='cpick'></span><button type='button' class='plain small' id='cclear' hidden>Clear</button></div></div>"
              f"{COMMAND_SEND}</form></div><div class='card'><div class='head' style='margin-bottom:6px'><h2>Sent commands</h2><div class='row'>"
              "<span class='theme'><button type='button' class='on' data-hf='all'>All</button><button type='button' data-hf='waiting'>Waiting</button>"
@@ -3243,7 +3281,7 @@ def station_page(key, message=""):
              + mobile_rows(s)
              + f"<div><span>From address</span><span class='crc'>{esc(s['last_ip'])}</span></div></div></div>")
 
-    if s["profile"] in ESP_TYPES and s["profile"] not in DWLR_TYPES:
+    if s["profile"] not in DWLR_TYPES:
         h.append(commands_card(s, cmds))
 
     # Health: the daily report comes with the check (LPC1768; ESP32 from firmware 6.57)

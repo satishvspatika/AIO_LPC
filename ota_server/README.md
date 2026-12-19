@@ -41,7 +41,7 @@ The health app (port 80, 8000) and the BIH dashboard (port 5001) are separate an
 - **Removing a station**: "Remove station" at the bottom of its page, or "Remove" next to a stale one (no check-in
   for 26 h) in Needs attention. Its health history goes; History keeps its events. A unit that checks in again
   comes back as a new station.
-- **Commands** (16 Dec 2026, AIO9 ESP32 7.06 on; LPC later): one form for every command: choose it, tick the stations (find,
+- **Commands** (16 Dec 2026, AIO9 ESP32 7.06 on; LPC 7.07 on, see below): one form for every command: choose it, tick the stations (find,
   type and firmware filters), Send. Checks (status, location, settings, office numbers, update check) and changes (stop/resume,
   clock, servers, office numbers, office server) go to any number of stations; stop and office server ask for a tick that
   names how many. Change station ID and Erase all data go to one station at a time, with a tick that names it (as Set rain resolution). Send records again takes a date and one or two record times (24 hours at
@@ -51,7 +51,12 @@ The health app (port 80, 8000) and the BIH dashboard (port 5001) are separate an
 - **Signing**: the link to the units is plain HTTP, so commands that change something (and the office number list) are signed:
   `LPCOTA_CMD_KEY` in `ota.env` must be the same text as `SEC_OFFICE_CMD` in the AIO9 `secrets.h` (never in git). Without it
   the page says so and sends none. Signed is not encrypted: what is sent can be read on the way.
-  Test: `AIO9_5.0/bench/tests/test_office_cmd.sh`.
+  Tests: `AIO9_5.0/bench/tests/test_office_cmd.sh` (ESP32), `bench/office_cmd_test.py` (LPC).
+- **Changing the signing key** (19 Dec 2026): 1. deploy this page (19 Dec 2026 or later); 2. on the server
+  `./change_key.sh`, paste the new `SEC_OFFICE_CMD`: the page then takes both keys (`LPCOTA_CMD_KEY_OLD`); 3. send the units
+  firmware with the new key. The Commands page names the stations still on the old key; a station that has signed with the
+  new one is not heard with the old one any more. 4. When it says that none is left: `./change_key.sh done`. Firmware
+  updates and records don't use the key: a unit with the wrong key still gets both, only office commands and the hourly line stop.
 - **Theme**: Auto (follows the device), Light or Dark, top right; remembered per browser.
 - **Send an update** (on each type's tab): choose the firmware, tick the stations, Send. "Every station of this
   type" also covers stations that check in later. Try one station first.
@@ -76,7 +81,11 @@ A station that went back to its old firmware is not offered the same build again
 ## Commands (16 Dec 2026)
 
 The unit's GET_ commands from the office page instead of SMS: **Commands** (top right) sends one to any number of
-stations; a station's page has the same buttons and its own list. AIO9 ESP32 firmware 7.06 on; LPC later.
+stations; a station's page has the same buttons and its own list. AIO9 ESP32 firmware 7.06 on, LPC firmware 7.07 on.
+
+LPC units take the same commands except Set server 1, Built-in server 1, Send records again, Restart, Find SIM number and Set
+rain resolution (not in their firmware yet). Get location gives the saved one; Change station ID keeps the records. A stopped LPC
+unit, and one whose record did not reach its server, asks once an hour too.
 
 | Button | Command | Answer |
 |---|---|---|
@@ -91,8 +100,7 @@ again until answered, cancelled, given 8 times or 48 hours old; the last 50 of e
 in a row (a SIM that blocks this server, no network) a unit stops asking until its twice-a-day check or a SEND STATUS gets
 through; it doesn't ask either while its GPRS battery is known to be below 3.7 V. The command waits meanwhile. **Last contact** counts these questions too.
 
-No command here changes a unit's settings: the link is plain HTTP and a unit can't tell who is answering. SET_ commands,
-STOP/RESUME and ERASE_DATA stay with SMS until commands are signed.
+These four change nothing on the unit and are not signed; the ones that do are (Signing, above).
 
 ## DWLR stations
 
