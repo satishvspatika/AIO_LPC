@@ -1158,6 +1158,29 @@ static void lcd_data(uint8_t data)
     delay_us(80);
 }
 
+/* 7.07: the screen lost its text with the backlight on (1961, 19 Dec 2026, several times): its controller had lost
+ * its setup, and nothing gave it again until the next power-up. So the setup is given again at every key and every
+ * few seconds, and the two lines drawn again: no clearing, so nothing is seen of it. About 7 ms. */
+#define LCD_SETUP_AGAIN_TICKS   (5 * 20)
+static void lcd_setup_again(void)
+{
+    if (!s_lcd_initialized) {
+        return;
+    }
+    lcd_write_nibble(0x03, false);      /* From any state, half a byte behind too: to 8 bits, then 4 */
+    delay_us(5000);
+    lcd_write_nibble(0x03, false);
+    delay_us(200);
+    lcd_write_nibble(0x03, false);
+    delay_us(200);
+    lcd_write_nibble(0x02, false);
+    delay_us(200);
+    lcd_command(0x28);
+    lcd_command(0x06);
+    lcd_command(ui_cursor_mode() ? 0x0F : 0x0C);
+    s_force_redraw = true;
+}
+
 static void lcd_init_hw(void)
 {
     PINSEL_CFG_Type pin_cfg;
@@ -2389,6 +2412,12 @@ void ui_display_task_step(const telemetry_data_t *telemetry, const modem_status_
             storage_log_debug("UI", "Keypress detected: Display woke up from sleep");
         }
         return;
+    }
+
+    static uint32_t s_lcd_setup_ticks = 0;
+    if (key != KEY_NONE || ++s_lcd_setup_ticks >= LCD_SETUP_AGAIN_TICKS) {
+        s_lcd_setup_ticks = 0;
+        lcd_setup_again();
     }
 
     if (key != KEY_NONE) {
