@@ -62,7 +62,8 @@ OUT="${WORK}/ht" KSN_TRG_HEX="${WORK}/tree_KSNDMC_TRG/LPC1768/Debug/fw_ksn_trg.h
     KSN_TWS_HEX="${WORK}/tree_KSNDMC_TWS/LPC1768/Debug/fw_ksn_tws.hex" \
     bash "${ROOT}/bench/host_tests.sh" > "${LOGS}/host_tests.log" 2>&1 || true
 OUT="${DEST}/${MAIN_VER}"
-if grep -qvE "ALL PASS" "${LOGS}/host_tests.log"; then
+# 20 Dec 2026: the Mac linker's note about a test program's alignment is not a test result
+if grep -vE "^ld: warning: reducing alignment of section __DATA,__common " "${LOGS}/host_tests.log" | grep -qvE "ALL PASS"; then
     cat "${LOGS}/host_tests.log"; echo "[ERROR] Host tests did not all pass: no release"; exit 1
 fi
 echo "    $(grep -c "ALL PASS" "${LOGS}/host_tests.log") test sets, ALL PASS"
