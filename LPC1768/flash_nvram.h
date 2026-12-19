@@ -41,12 +41,18 @@ typedef struct __attribute__((packed)) {
     char s2_path[64];
     char s2_key[20];            /* Replaces the payload's key for server 2; empty: same key */
     char numbers[REMOTE_MAX_NUMBERS][11];   /* Office numbers, last 10 digits; empty slots "" */
-    uint8_t reserved[57];
+    uint32_t erase_n;           /* 7.07: the last office ERASE_DATA taken (its number, and when it was made); was reserved, 0 */
+    uint32_t erase_at;
+    uint8_t reserved[49];
     uint32_t crc;
 } remote_settings_t;
 _Static_assert(sizeof(remote_settings_t) == 256, "remote settings must be one 256-byte page");
 void flash_nvram_get_remote(remote_settings_t *out);
 bool flash_nvram_set_remote(const remote_settings_t *in);
+/* 7.07: an office ERASE_DATA is noted here before it is run, so it never runs twice, with or without a card.
+ * 0, 0 takes the note back. */
+bool flash_nvram_erase_noted(uint32_t n, uint32_t at);
+bool flash_nvram_note_erase(uint32_t n, uint32_t at);
 
 void flash_nvram_init(void);
 /* What flash_nvram_init found, to log once the card is up */

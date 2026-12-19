@@ -115,7 +115,7 @@ their SD card). From DWLR-D15-S.22 they send the daily health report like the AI
 Each station's problems are sorted into two levels (`HS_CODES`, `HEALTH_RULES`, `ESP_BATTERY_RULES` in `lpc_ota.py`):
 
 - **Act now** (red): a fault, or data not reaching the server: no check-in for 26 h, update failed, SD card
-  fault, clock/rain/sensor faults, 3 or more watchdog or fault restarts in a day, half the day's records or
+  fault on an LPC unit before 7.03, clock/rain/sensor faults, 3 or more watchdog or fault restarts in a day, half the day's records or
   more not sent, a day or more of records waiting, battery below the modem's limit (ESP32 3.4 V, LPC 11 V).
   Only these count in the red badges and the Act now tile. Each one says what to do, on the Stations tab and
   on the station's page.
@@ -124,9 +124,10 @@ Each station's problems are sorted into two levels (`HS_CODES`, `HEALTH_RULES`, 
   stopped by SMS. Hover a pill for what it means.
 - Not listed (Health card only): an error logged now and then, fewer than 24 records waiting at the check,
   one power-on, an ESP32 night battery of 3.5-3.7 V (normal for Li-ion).
-- ESP32 units: SD card fault is Watch (15 Dec 2026). Their records and updates use their own flash; the card
-  only keeps a copy. LPC units before 7.03 always report sd=1 (a dead card stops their check, so it shows as
-  no check-in). From LPC 7.03 they report the card's real state (Act now) and check in without it.
+- SD card fault (19 Dec 2026, user): AIO9 ESP32 units: Health card only, as their records and updates use their own
+  flash and the card only keeps a copy. DWLR, and LPC from 7.03: Watch (an LPC unit needs the card for a CTRL
+  update and to keep more than about 5 days of unsent records). LPC before 7.03: Act now; they always report sd=1
+  and a dead card stops their check, so it mostly shows as no check-in.
 - LPC 7.03, unit with no SD card (15 Dec 2026): its check carries `m=f`. The office then offers the main-board
   build as the binary image (made from the uploaded .hex, from slot A's base), which the unit writes straight
   into its staging flash: `OTA FW <image bytes> <image file crc> <image crc>`; `/lpc/fw` serves pieces of it by

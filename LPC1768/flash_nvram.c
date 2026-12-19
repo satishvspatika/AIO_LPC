@@ -474,8 +474,29 @@ void flash_nvram_get_remote(remote_settings_t *out)
 bool flash_nvram_set_remote(const remote_settings_t *in)
 {
     static remote_settings_t page __attribute__((aligned(4)));
+    vTaskSuspendAll();  /* 7.07: page is shared (the modem task by SMS, the main task for the office) */
     memcpy(&page, in, sizeof(page));
     page.magic = REMOTE_MAGIC;
     page.crc = remote_crc(&page);
-    return iap_write_remote_page(&page);
+    const bool ok = iap_write_remote_page(&page);
+    xTaskResumeAll();
+    return ok;
+}
+
+bool flash_nvram_erase_noted(uint32_t n, uint32_t at)
+{
+    const remote_settings_t *r = (const remote_settings_t *)REMOTE_PAGE_ADDR;
+    return r->magic == REMOTE_MAGIC && r->crc == remote_crc(r) && r->erase_n == n && r->erase_at == at;
+}
+
+bool flash_nvram_note_erase(uint32_t n, uint32_t at)
+{
+    static remote_settings_t r;
+    vTaskSuspendAll();  /* No other change between the read and the write */
+    flash_nvram_get_remote(&r);
+    r.erase_n = n;
+    r.erase_at = at;
+    const bool ok = flash_nvram_set_remote(&r);
+    xTaskResumeAll();
+    return ok;
 }

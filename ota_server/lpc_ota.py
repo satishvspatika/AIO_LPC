@@ -694,9 +694,8 @@ def _hs_issues(v):
 
 HEALTH_RULES = [    # (field, test, class, text, what to do)
     ("sd", lambda v: v == "0", "bad", lambda v: "SD card fault",
-     "Records are kept in the unit's flash and still sent, but not copied to the card. Before LPC 7.03 the unit "
-     "also stops checking in and cannot be updated; from 7.03 it checks in and updates without the card. "
-     "Re-seat or replace the SD card."),
+     "Records are kept in the unit's flash and still sent, but before LPC 7.03 the unit stops checking in and "
+     "cannot be updated without the card. Re-seat or replace the SD card, then update it."),
     ("wdt", lambda v: _f(v) >= 3, "bad", lambda v: f"{v} watchdog restarts",
      "The firmware hung and restarted several times in a day. Update to the latest firmware; if it goes on, bring the unit in."),
     ("wdt", lambda v: 1 <= _f(v) < 3, "wait", lambda v: f"{v} watchdog restart(s)",
@@ -740,11 +739,26 @@ ESP_BATTERY_RULES = [
 ]
 # 15 Dec 2026 (user): on an ESP32 unit the SD card only keeps a copy of the records and the files for a keypad
 # install; records are kept and sent from its own flash and OTA writes its flash directly. A card that is
-# missing or failed is Watch there, not Act now (LPC units report sd=1 always; their card stops the check).
-ESP_SD_RULE = ("sd", lambda v: v == "0", "wait", lambda v: "SD card fault",
-               "Records and updates do not need it on this unit; only the copy on the card stops. Re-seat or replace the card at the next visit.")
-ESP_HEALTH_RULES = ([r for r in HEALTH_RULES if r[0] not in ("bv", "bmin", "bn", "sd")] + [ESP_SD_RULE]
-                    + ESP_BATTERY_RULES)
+# missing or failed is Watch there, not Act now. 19 Dec 2026 (user): not listed at all on AIO9 units (Health card
+# only); Watch on DWLR, and on LPC from 7.03 (records and main-board updates run without the card there too).
+DWLR_SD_RULE = ("sd", lambda v: v == "0", "wait", lambda v: "SD card fault",
+                "Records and updates do not need it on this unit; only the copy on the card stops. Re-seat or replace the card at the next visit.")
+LPC_SD_RULE = ("sd", lambda v: v == "0", "wait", lambda v: "SD card fault",
+               "Records are still kept in the unit's flash and sent, and the main firmware still updates. A CTRL update needs the "
+               "card, and without it only about 5 days of unsent records are kept. Re-seat or replace the card at the next visit.")
+LPC_CARDLESS = (7, 3)
+ESP_HEALTH_RULES = [r for r in HEALTH_RULES if r[0] not in ("bv", "bmin", "bn", "sd")] + ESP_BATTERY_RULES
+DWLR_HEALTH_RULES = ESP_HEALTH_RULES + [DWLR_SD_RULE]
+LPC_HEALTH_RULES = [r for r in HEALTH_RULES if r[0] != "sd"] + [LPC_SD_RULE]
+
+
+def health_rules(s):
+    if s["profile"] in DWLR_TYPES:
+        return DWLR_HEALTH_RULES
+    if s["profile"] in ESP_TYPES:
+        return ESP_HEALTH_RULES
+    v = version_parts(s["version"] or "")
+    return LPC_HEALTH_RULES if v and v[0] == "" and v[1] >= LPC_CARDLESS else HEALTH_RULES
 
 
 MOBILE_RE = re.compile(r"[0-9]{10}|[0-9]{13}")       # Indian mobile, or 13-digit M2M
@@ -2159,7 +2173,7 @@ def attention_full(s, h):
     if h and s["health_at"] and now - s["health_at"] <= STALE_AFTER_S + 3600:
         if h.get("hs"):
             out.extend(_hs_issues(h["hs"]))
-        for key, test, cls, text, tip in (ESP_HEALTH_RULES if s["profile"] in ESP_TYPES else HEALTH_RULES):
+        for key, test, cls, text, tip in health_rules(s):
             v = h.get(key)
             if v is None or v == "":
                 continue

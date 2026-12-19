@@ -132,6 +132,9 @@ static int s_erases = 0, s_runs = 0;
 static char s_sms_reply[160];
 void flash_nvram_get_remote(remote_settings_t *out) { *out = s_set; }
 bool flash_nvram_set_remote(const remote_settings_t *in) { s_set = *in; s_runs++; return true; }
+static bool s_note_ok = true;
+bool flash_nvram_erase_noted(uint32_t n, uint32_t at) { return s_set.erase_n == n && s_set.erase_at == at; }
+bool flash_nvram_note_erase(uint32_t n, uint32_t at) { if (s_note_ok) { s_set.erase_n = n; s_set.erase_at = at; } return s_note_ok; }
 bool flash_nvram_set_station_id(const char *id) { snprintf(s_station, sizeof(s_station), "%s", id); s_runs++; return true; }
 bool flash_nvram_get_location(int32_t *lat, int32_t *lon) { (void)lat; (void)lon; return true; }
 void hal_power_sync_rtc(const char *ts) { (void)ts; s_runs++; }

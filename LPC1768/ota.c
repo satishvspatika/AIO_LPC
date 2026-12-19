@@ -908,11 +908,20 @@ static void office_change(unsigned long n, const char *p, const char *asked_z)
         }
     } else {
         snprintf(s_said, sizeof(s_said), OFFICE_NOTE_FORMAT, n, at, 'F', "NO RESULT: the unit restarted while doing it");
-        if (!storage_state_save(OFFICE_DONE_FILENAME, s_said) && strncmp(text, "ERASE", 5) == 0) {
-            /* The others may run twice; this one would also take the records made since */
-            snprintf(s_msg, sizeof(s_msg), "STN %s NOT ERASED: no SD card to note it on. Send it by SMS", s_id);
+        storage_state_save(OFFICE_DONE_FILENAME, s_said);
+        /* With no card the others may run twice; an erase would also take the records made since, so it is
+         * noted in the settings sector too */
+        const bool erase = (strncmp(text, "ERASE", 5) == 0);
+        if (erase && flash_nvram_erase_noted(n, at)) {
+            ok = true;
+            snprintf(s_msg, sizeof(s_msg), "STN %s ERASE TAKEN BEFORE: not done again", s_id);
+        } else if (erase && !flash_nvram_note_erase(n, at)) {
+            snprintf(s_msg, sizeof(s_msg), "STN %s NOT ERASED: flash write failed", s_id);
         } else {
             ok = sim7600_office_change(text, s_msg, sizeof(s_msg));
+            if (erase && !ok) {
+                flash_nvram_note_erase(0, 0);   /* Refused (not this unit's ID): nothing was erased */
+            }
             snprintf(s_said, sizeof(s_said), OFFICE_NOTE_FORMAT, n, at, ok ? 'K' : 'F', s_msg);
             storage_state_save(OFFICE_DONE_FILENAME, s_said);
         }

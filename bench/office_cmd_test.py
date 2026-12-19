@@ -124,8 +124,19 @@ try:
     # No SD card
     u.say("card 0")
     send("STOP"); want("no card: stop runs", "stopped=1" in u.slot()); send("RESUME"); want("no card: resume runs", "stopped=0" in u.slot())
-    send("ERASE_DATA"); o = u.slot(); want("no card: erase refused", "erases=1" in o and last()[0] == "failed" and "NOT ERASED" in last()[1], (o, last()))
+    send("ERASE_DATA"); o = u.slot(); want("no card: erase runs", "erases=2" in o and last()[0] == "done" and "ERASING" in last()[1], (o, last()))
+    send("ERASE_DATA"); o = u.slot(fault="lose"); want("no card: erase ran, answer lost", "erases=3" in o, o)
+    o = u.slot(); want("no card: erased once only", "erases=3" in o and "runs=0" in o and last()[0] == "done", (o, last()))
     u.say("card 1")
+    # 19 Dec 2026: an SD card fault on the page: AIO9 ESP32 Health card only, DWLR and LPC from 7.03 Watch, older LPC Act now
+    for i, (p, v, cls) in enumerate(((11, "7.07", None), (30, "DWLR-D15-S.32", "wait"), (0, "7.03", "wait"), (0, "7.06", "wait"), (0, "6.9.64", "bad"), (2, "", "bad"))):
+        sid = f"00250{i}"
+        get(f"/lpc/check?id={sid}&p={p}&v={v}&c=AAAA1111&s=0&t=00000000&hs=OK&sd=0&sent=96")
+        k = db(f"SELECT key FROM stations WHERE shown_id='{sid}'")[0][0]
+        row = re.search(r"<tr[^>]*>(?:(?!</tr>).)*" + sid + r"(?:(?!</tr>).)*</tr>", get(f"/?tab=stations&type={p}"), re.S)
+        got = re.findall(r"js-dot ([a-z]+)' title='[^']*SD card fault", row.group(0)) if row else "no row"
+        want(f"SD fault, type {p} {v or 'no version'}: {cls or 'not listed'}", got == ([cls] if cls else []), (got, row and row.group(0)[:600]))
+        card = get("/s?k=" + urllib.parse.quote(k)); want("... on its Health card", "<span>Status</span><span><span class='badt'>SD card fault" in card)
     # A new signing key: the server first, with the old one kept; the units one by one
     srv.terminate(); srv.wait(); srv = serve(LPCOTA_CMD_KEY=NEW, LPCOTA_CMD_KEY_OLD=OLD)
     want("the page says who has the old one", "Still on the old one: 001922" in get("/?tab=commands"), re.findall("Still on.{60}", get("/?tab=commands")))
