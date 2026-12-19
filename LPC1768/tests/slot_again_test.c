@@ -44,6 +44,35 @@ int main(void)
     for (int32_t s = 3000; s < 3005; s++) CHECK(flash_log_append(s, "r", "p") != 0);
     CHECK(flash_log_newest_seq() == 5); CHECK(!flash_log_slot_marked_sent(3004));
     CHECK(flash_log_mark_pending(5)); CHECK(flash_log_pending_count() == 1);
+    /* No card: a record cut off before it was sent is found at a later slot; one sent or queued is not */
+    flash_log_erase_all();
+    CHECK(flash_log_left_unsent(1) == 0);
+    CHECK(flash_log_append(4000, "r", "p") == 1);
+    CHECK(flash_log_left_unsent(4000) == 0);        /* Its own slot, run again: sent as stored */
+    CHECK(flash_log_left_unsent(3999) == 0);        /* Clock put back */
+    CHECK(flash_log_left_unsent(4001) == 1); CHECK(flash_log_left_unsent(4300) == 1);
+    flash_log_init();
+    CHECK(flash_log_left_unsent(4001) == 1);        /* After the power-off */
+    CHECK(flash_log_mark_pending(1)); CHECK(flash_log_left_unsent(4001) == 0); CHECK(flash_log_pending_count() == 1);
+    CHECK(flash_log_mark_sent(1)); CHECK(flash_log_pending_count() == 0); CHECK(flash_log_left_unsent(4001) == 0);
+    const uint32_t two = flash_log_append(4001, "r", "p");
+    CHECK(flash_log_mark_sent(two)); CHECK(flash_log_left_unsent(4002) == 0);
+    const uint32_t at = flash_log_newest_seq();
+    CHECK(flash_log_mark_sent(two)); CHECK(flash_log_newest_seq() == at);   /* Marked once: an install marks it too */
+    CHECK(flash_log_append(4002, "r", "") != 0); CHECK(flash_log_left_unsent(4003) == 0);   /* Stopped: not to be sent */
+    const uint32_t out = flash_log_append(4003, "r", "p");
+    flash_log_note_delivery(out, false);            /* An outage began and the power went before it was queued */
+    CHECK(flash_log_left_unsent(4004) == 0);
+    const uint32_t ok = flash_log_append(4004, "r", "p");
+    flash_log_note_delivery(ok, true); CHECK(flash_log_mark_sent(ok));
+    CHECK(flash_log_adopt_undelivered() == 1); CHECK(flash_log_pending_count() == 1);
+    /* Ten days with no card, every slot delivered and marked: nothing is ever taken for unsent, and over 3 days are kept */
+    flash_log_erase_all();
+    for (int32_t s = 5000; s < 5000 + 960; s++) {
+        CHECK(flash_log_left_unsent(s) == 0);
+        CHECK(flash_log_mark_sent(flash_log_append(s, "r", "p")));
+    }
+    CHECK(flash_log_has_slot(5959 - 250)); CHECK(flash_log_pending_count() == 0);
     printf("%s: slot_again_test, %d checks\n", fails ? "FAILED" : "ALL PASS", checks);
     return fails != 0;
 }

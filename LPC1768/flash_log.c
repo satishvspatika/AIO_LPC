@@ -595,7 +595,7 @@ bool flash_log_mark_pending(uint32_t record_seq)
 
 bool flash_log_mark_sent(uint32_t record_seq)
 {
-    if (!find_record(record_seq)) {
+    if (!find_record(record_seq) || marked_sent(record_seq)) {
         return true;    /* 7.07: erased meanwhile: numbers start again at 1, the mark would hide a later record */
     }
     return write_page(TYPE_SENT, (int32_t)record_seq, NULL, NULL) != 0;
@@ -605,6 +605,17 @@ bool flash_log_slot_marked_sent(int32_t slot_id)
 {
     const flash_log_page_t *newest = flash_log_newest_record();
     return newest && newest->slot_id == slot_id && marked_sent(newest->seq);
+}
+
+uint32_t flash_log_left_unsent(int32_t slot_id)
+{
+    const flash_log_page_t *newest = flash_log_newest_record();
+    if (!newest || newest->slot_id >= slot_id || newest->payload[0] == '\0' ||
+        s_undelivered_from != 0 ||      /* In an outage: queued with it (flash_log_adopt_undelivered) */
+        marked_sent(newest->seq) || queued_before(newest->seq)) {
+        return 0;
+    }
+    return newest->seq;
 }
 
 /* Finds the oldest pending record still held and not yet sent */

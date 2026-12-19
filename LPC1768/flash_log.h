@@ -45,6 +45,9 @@ bool flash_log_mark_pending(uint32_t record_seq);
 bool flash_log_mark_sent(uint32_t record_seq);
 /* 7.07: the newest record is this slot's and is marked sent (noted before an install restarts the unit) */
 bool flash_log_slot_marked_sent(int32_t slot_id);
+/* 7.07: the newest record's number, if it is of an earlier slot, was made to be sent, and nothing says it was sent or
+ * queued: the power went during its send. 0: none. Only where every delivery is marked (no SD card) */
+uint32_t flash_log_left_unsent(int32_t slot_id);
 bool flash_log_next_pending(uint32_t *out_seq, char *out_payload, size_t size);
 uint32_t flash_log_pending_count(void);
 

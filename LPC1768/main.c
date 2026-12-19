@@ -913,6 +913,10 @@ static slot_result_t execute_slot_transmission(telemetry_data_t *telem, int *out
 
             /* Last Logged: the flash log holds this for good, LASTLOG.DAT is a readable copy */
             flash_log_note_delivery(s_last_record_seq, true);
+            /* 7.07: with no card nothing else says that it went: see queue_unfinished_slot and slot_finished */
+            if (!storage_sd_is_ok()) {
+                flash_log_mark_sent(s_last_record_seq);
+            }
             const char *ts = slot_timestamp(telem);
             char last_log_ts[20] = "";
             if (strlen(ts) >= 12) {
@@ -1258,7 +1262,9 @@ static int32_t load_last_slot(void)
  * never got it: 1922's 12:30 record in the power-cut test, 2026-11-09. The card's LASTSLOT.DAT says
  * which slot last finished; a newer record means its slot didn't, so it's queued now. Judged only
  * when the card already held that record (FLASHSYN.DAT): a slot run with the card out can't note
- * that it finished, and its record mustn't go to the server twice. */
+ * that it finished, and its record mustn't go to the server twice.
+ * 7.07: with no card every delivered record is marked in flash instead, so one with no mark is queued (the same
+ * values twice, at worst, for the last record from before the card failed or from an older version). */
 static void queue_unfinished_slot(int32_t slot_id)
 {
     const flash_log_page_t *newest = flash_log_newest_record();
@@ -1266,11 +1272,13 @@ static void queue_unfinished_slot(int32_t slot_id)
     if (!newest || newest->slot_id >= slot_id || newest->payload[0] == '\0') {
         return;
     }
-    if (!storage_state_load(LAST_SLOT_FILENAME, line, sizeof(line)) || strlen(line) < 10 ||
-        newest->slot_id <= (int32_t)atol(line)) {
-        return;
-    }
-    if (!storage_state_load(FLASH_SYNC_FILENAME, line, sizeof(line)) || strlen(line) < 10 ||
+    if (!storage_sd_is_ok()) {
+        if (flash_log_left_unsent(slot_id) == 0) {
+            return;
+        }
+    } else if (!storage_state_load(LAST_SLOT_FILENAME, line, sizeof(line)) || strlen(line) < 10 ||
+        newest->slot_id <= (int32_t)atol(line) ||
+        !storage_state_load(FLASH_SYNC_FILENAME, line, sizeof(line)) || strlen(line) < 10 ||
         (uint32_t)atol(line) < newest->seq) {
         return;
     }
