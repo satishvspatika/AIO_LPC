@@ -44,7 +44,7 @@ cc $F -I$R/LPC1768/tests/host_stubs -I$R/LPC1768 -o $O/hlt $R/LPC1768/tests/heal
 # (storage_log.c's backlog section, main.c post_backlog_record and the slot's backlog loop)
 sed -n '/Backlog Records Management on SD Card/,/^\/\* Firmware files/p' $R/LPC1768/storage_log.c | sed '1,2d;$d' > $O/bk_store.inc
 sed -n '/^static bool post_backlog_record/,/^}/p' $R/LPC1768/main.c > $O/bk_post.inc
-grep -E '^#define (SET_ASIDE_RETRIES|SET_ASIDE_RETRY_SLOT)' $R/LPC1768/main.c > $O/bk_defs.inc
+grep -E '^#define (SET_ASIDE_RETRIES|SET_ASIDE_RETRY_SLOT|NO_ANSWER_STRIKES)' $R/LPC1768/main.c > $O/bk_defs.inc
 sed -n '/^            uint8_t backlogs_sent = 0;/,/^            storage_backlog_cleanup_if_all_sent();/p' $R/LPC1768/main.c > $O/bk_loop.inc
 cc $F -Wno-unused-function -I$O -o $O/bkt $R/LPC1768/tests/backlog_test.c && $O/bkt | tail -1
 # CTRL v1.18: the rain debounce (LPC845 main.c debounce_rfpin) against rain gauge waveforms
@@ -73,3 +73,8 @@ cc $F -I$R/LPC1768 -o $O/tst $R/LPC1768/tests/text_scan_test.c $R/LPC1768/text_s
 python3 $R/scripts/pack_log.py $R/LPC1768 $O/packed > /dev/null
 { sed -n '/^#ifdef LOG_PACKED/,/^}/p' $R/LPC1768/storage_log.c; sed -n '/^static char log_text_next/,/^}/p;/^static int format_log_line/,/^}/p' $R/LPC1768/storage_log.c; } > $O/log_line.inc
 cc $F -I$O -I$O/packed -o $O/lpt $R/LPC1768/tests/log_pack_test.c && $O/lpt | tail -1
+# 7.07: the clock put back over slots already recorded
+cc $F -I$R/LPC1768 -o $O/sat $R/LPC1768/tests/slot_again_test.c && $O/sat | tail -1
+# CTRL v1.19: the solar charger's line
+sed -n '/^void USART1_IRQHandler/,/^}/p' $R/LPC845/main.c > $O/solar_rx.inc
+cc $F -I$O -o $O/srt $R/LPC845/tests/solar_rx_test.c && $O/srt | tail -1

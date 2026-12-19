@@ -43,6 +43,10 @@ bool sms_cmd_needs_office(sms_cmd_t cmd);
 /* The last 10 digits of a phone number ("+919980945474" -> "9980945474"). False if fewer than 10. */
 bool sms_number_last10(const char *number, char out[11]);
 
+/* 7.07: a number typed for ADD_NUM / DEL_NUM: exactly one Indian mobile number (10 digits, with 0, 91 or +91 in
+ * front, spaces and hyphens allowed). "9980945474 2" took the last 10 of all its digits. */
+bool sms_one_number(const char *arg, char out[11]);
+
 /* Both numbers have the same last 10 digits */
 bool sms_number_same(const char *a, const char *b);
 
@@ -101,5 +105,8 @@ int sms_seen_format(const sms_seen_t *s, char *out, size_t size);
 /* True if this message was handled before. Otherwise notes it (true in *changed) and returns false.
  * No usable number or stamp: never a repeat, nothing noted. */
 bool sms_seen_repeat(sms_seen_t *s, const char *from, const char *ts, const char *body, bool *changed);
+
+/* 7.07: how many messages of this sender are noted with a stamp in the same hour as ts (the one at hand included) */
+int sms_seen_in_hour(const sms_seen_t *s, const char *from, const char *ts);
 
 #endif /* SMS_CMD_H */

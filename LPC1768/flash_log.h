@@ -36,6 +36,8 @@ const flash_log_page_t *flash_log_newest_record(void);
 const flash_log_page_t *flash_log_newest_with_payload(void);
 uint32_t flash_log_newest_seq(void);
 int32_t flash_log_newest_slot(void);
+/* 7.07: a record of this slot is held (any of them, not only the newest) */
+bool flash_log_has_slot(int32_t slot_id);
 uint32_t flash_log_record_count(void);
 
 /* Records to send again when the SD card can't hold them in its backlog */

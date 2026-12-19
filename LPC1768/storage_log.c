@@ -857,6 +857,10 @@ bool storage_backlog_note_rejected(uint32_t entry_offset, int strikes_allowed, c
                 uint8_t aside_flag = 2;
                 set_aside = (f_lseek(&s_backlog_file, entry_offset) == FR_OK &&
                              f_write(&s_backlog_file, &aside_flag, 1, &n) == FR_OK && n == 1);
+                strikes = 0;    /* 7.07: its retries are counted from here, whatever it took to get it aside */
+                if (set_aside && f_lseek(&s_backlog_file, strike_at) == FR_OK) {
+                    f_write(&s_backlog_file, &strikes, 1, &n);
+                }
             } else if (f_lseek(&s_backlog_file, strike_at) == FR_OK) {
                 f_write(&s_backlog_file, &strikes, 1, &n);
             }

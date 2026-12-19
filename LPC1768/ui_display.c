@@ -1755,7 +1755,7 @@ static void render_screen(screen_type_t scr, const telemetry_data_t *telemetry, 
         snprintf(line2, sizeof(line2), "EN=SEND UP=NEW  ");
     } else if (s_ui_mode == UI_MODE_ERASE_CONFIRM) {
         snprintf(line1, sizeof(line1), "ARE YOU SURE?   ");
-        snprintf(line2, sizeof(line2), "PRESS EN: CONFIRM");
+        snprintf(line2, sizeof(line2), "EN=ERASE BACK=NO");
     } else if (s_ui_mode == UI_MODE_MENU) {
         snprintf(line1, sizeof(line1), "MENU       %02u/%02u", (unsigned int)(s_menu_pos + 1), (unsigned int)NUM_MENU_ITEMS);
         snprintf(line2, sizeof(line2), ">%-15.15s", s_menu_items[s_menu_pos].label);

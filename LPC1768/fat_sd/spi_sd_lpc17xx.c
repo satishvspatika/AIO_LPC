@@ -1065,6 +1065,14 @@ DSTATUS MMC_disk_initialize(void)
 {
 	BYTE n, cmd, ty, ocr[4];
 
+	/* 7.07: a card that holds its data line low made each try wait 750 ms, 100 times, at every file
+	 * operation (longer than the watchdog allows): now 2 s, then no new try for 10 minutes */
+	static BYTE stuck;
+	static portTickType stuck_at;
+	const portTickType begun = xTaskGetTickCount();
+	if (stuck && (begun - stuck_at) < 600 * configTICK_RATE_HZ) return Stat;
+	stuck = 0;
+
 	if (Stat & STA_NODISK) return Stat;	/* No card in the socket */
 
 	power_on();							/* Force socket power on and initialize interface */
@@ -1076,6 +1084,11 @@ DSTATUS MMC_disk_initialize(void)
 	for (int retry = 0; retry < 100; retry++) {
 		if (send_cmd(CMD0, 0) == 1) {
 			ty = 1;
+			break;
+		}
+		if ((xTaskGetTickCount() - begun) >= 2 * configTICK_RATE_HZ) {
+			stuck = 1;
+			stuck_at = xTaskGetTickCount();
 			break;
 		}
 		for (volatile int d = 0; d < 2000; d++);

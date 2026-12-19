@@ -302,6 +302,17 @@ const flash_log_page_t *flash_log_next_record(uint32_t after_seq)
     return best;
 }
 
+bool flash_log_has_slot(int32_t slot_id)
+{
+    for (uint32_t i = 0; i < TOTAL_PAGES; i++) {
+        const flash_log_page_t *p = page_at(i);
+        if (p->magic == LOG_MAGIC && p->type == TYPE_RECORD && p->slot_id == slot_id && page_valid(p)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 /* Only the start and end of an outage take a page, so normal running costs no record space */
 void flash_log_note_delivery(uint32_t record_seq, bool delivered)
 {

@@ -69,7 +69,7 @@ static void check_sources(int argc, char **argv)
         fclose(fp);
     }
     checks++;
-    if (uses != 18) { printf("%d uses found, 18 expected: add new ones here\n", uses); failed++; }
+    if (uses != 17) { printf("%d uses found, 17 expected: add new ones here\n", uses); failed++; }
 }
 int main(int argc, char **argv)
 {

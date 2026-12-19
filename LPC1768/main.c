@@ -224,6 +224,7 @@ static void vUi_Task(void *pvParameters)
  * 11:30 slots. Only a slot whose own record got through uses a try, so a day with no network at
  * those times costs nothing and the tries carry over to the next day. */
 #define SET_ASIDE_RETRIES       2
+#define NO_ANSWER_STRIKES       8   /* 7.07: a record sent but never answered, in slots where others were (as the ESP32) */
 #define SET_ASIDE_RETRY_SLOT(s) ((s) == 35 || (s) == 38 || (s) == 46)   /* 08:45, 09:30, 11:30 */
 #define SLOT_CLOCK_WAIT_SEC     180 /* Scheduled wake with no valid clock: give up after this */
 #define SLOT_CLOCK_NO_NET_SEC   120 /* Sooner if there's no network to get the time from */
@@ -935,6 +936,10 @@ static slot_result_t execute_slot_transmission(telemetry_data_t *telem, int *out
              * sent, were read again for every record: after a long outage that used up the slot. */
             uint32_t bk_scan = 0;
             uint8_t bk_tries = 0;
+            /* 7.07: a record that went out and got no answer stopped the backlog, in every slot for good when it is
+             * the record that breaks the connection. Now the next one is tried: answered, the first gets a strike
+             * (set aside at NO_ANSWER_STRIKES); not answered either, it is the network and the backlog stops. */
+            uint32_t bk_silent = UINT32_MAX;
 
             /* This slot is archived, so its payload buffer can carry the backlog records */
             while (backlogs_sent < 15 && bk_tries < 20 && SLOT_BUDGET_LEFT() &&
@@ -951,6 +956,11 @@ static slot_result_t execute_slot_transmission(telemetry_data_t *telem, int *out
 
                 bool bk_ok = post_backlog_record(endpoint, payload, good_route, budget_end);
 
+                if (!bk_ok && sim7600_post_unanswered() && bk_silent == UINT32_MAX) {
+                    storage_log_debug("BACKLOG", "No answer to this backlog record: trying the next one");
+                    bk_silent = bk_offset;
+                    continue;
+                }
                 if (bk_ok) {
                     storage_log_debug("BACKLOG", "Backlog delivered OK, marking SENT");
                     /* Unmarked, it would be picked and sent again straight away */
@@ -977,6 +987,13 @@ static slot_result_t execute_slot_transmission(telemetry_data_t *telem, int *out
                 }
             }
 
+            /* bk_failed: the next one had no answer either, or a mark failed. Nothing sent or answered after it
+             * (it was the last): this slot's own record got through, so it counts. */
+            if (bk_silent != UINT32_MAX && !bk_failed && storage_backlog_get_next_unsent(bk_silent, &bk_offset, payload, 384) &&
+                bk_offset == bk_silent && storage_backlog_note_rejected(bk_silent, NO_ANSWER_STRIKES, payload)) {
+                storage_log_debug("ERROR", "Backlog record never answered: moved to " REJECTED_FILENAME);
+            }
+
             /* 7.02: then, at 08:45 / 09:30 / 11:30, the records set aside after 3 refusals, within
              * the same limits. A delivery or a final refusal is noted in REJECTED.TXT. */
             if (!bk_failed && SET_ASIDE_RETRY_SLOT(slot_of_day(s_archive_slot_id))) {
@@ -996,7 +1013,7 @@ static slot_result_t execute_slot_transmission(telemetry_data_t *telem, int *out
                         }
                         storage_log_debug("BACKLOG", "Set-aside record delivered on retry");
                         backlogs_sent++;
-                    } else if (sim7600_post_rejected() || sim7600_post_answered()) {
+                    } else if (sim7600_post_rejected() || sim7600_post_answered() || sim7600_post_unanswered()) {
                         if (storage_backlog_note_set_aside_refused(bk_offset, REJECTIONS_ALLOWED, SET_ASIDE_RETRIES)) {
                             storage_log_debug("ERROR", "Set-aside record refused at its last retry: final in " REJECTED_FILENAME);
                         } else {
@@ -1046,6 +1063,10 @@ static slot_result_t execute_slot_transmission(telemetry_data_t *telem, int *out
                         storage_log_debug("BACKLOG", "Flash backlog refused: next slot");
                         bk_failed = true;
                     }
+                } else if (sim7600_post_unanswered() && flash_log_note_rejected(flash_seq, NO_ANSWER_STRIKES)) {
+                    storage_log_debug("ERROR", "Flash backlog record never answered: set aside");    /* 7.07 */
+                    storage_append_stamped(REJECTED_FILENAME, payload);
+                    ui_dec_backlog_count();
                 } else {
                     storage_log_debug("BACKLOG", "Flash backlog transmission failed, aborting");
                     bk_failed = true;
@@ -1823,6 +1844,17 @@ static void __attribute__((noinline)) sms_only_session(const telemetry_data_t *t
     sim7600_release();
 }
 
+/* A slot that makes no record: SMS on a listening slot, then off */
+static void slot_without_record(const telemetry_data_t *telem, int32_t slot_id)
+{
+    sms_only_session(telem, slot_id);
+    do_requested_erase();   /* An ERASE_DATA heard just now, before the power-off */
+    ui_set_slot_busy(false);
+    if (!ui_is_display_active() && !ui_is_operator_touched()) {
+        ui_enter_sleep();
+    }
+}
+
 static void run_slot(telemetry_data_t *telem, int min, int sec, int32_t slot_id)
 {
     ui_set_slot_busy(true);
@@ -1850,6 +1882,15 @@ static void run_slot(telemetry_data_t *telem, int min, int sec, int32_t slot_id)
         }
         return;
     }
+    /* 7.07: the clock was put back over slots already recorded: no second record of a slot with other
+     * values (its rain is in the day total of the next new slot). The newest one is this slot run again
+     * after a restart: archive_slot resends it as stored. */
+    if (flash_log_newest_slot() != slot_id && flash_log_has_slot(slot_id)) {
+        snprintf(s_slot_line, sizeof(s_slot_line), "Slot %ld already recorded (clock put back): not made again", (long)slot_id);
+        storage_log_debug("SLOT", s_slot_line);
+        slot_without_record(telem, slot_id);
+        return;
+    }
 #if ENABLE_OTA
     if (!sending_stopped()) {   /* 7.07: a stopped unit sends nothing: that says nothing about new firmware */
         ota_slot_begin();
@@ -1862,12 +1903,7 @@ static void run_slot(telemetry_data_t *telem, int min, int sec, int32_t slot_id)
     if (!lpc845_link_alive()) {
         snprintf(s_slot_line, sizeof(s_slot_line), "No status frames from CTRL: no record for slot %ld", (long)slot_id);
         storage_log_debug("ERROR", s_slot_line);
-        sms_only_session(telem, slot_id);
-        do_requested_erase();   /* An ERASE_DATA heard just now, before the power-off */
-        ui_set_slot_busy(false);
-        if (!ui_is_display_active() && !ui_is_operator_touched()) {
-            ui_enter_sleep();
-        }
+        slot_without_record(telem, slot_id);
         return;
     }
 

@@ -179,6 +179,23 @@ bool sms_number_last10(const char *number, char out[11])
     return true;
 }
 
+bool sms_one_number(const char *arg, char out[11])
+{
+    size_t digits = 0;
+    for (const char *p = arg; *p; p++) {
+        if (*p >= '0' && *p <= '9') {
+            digits++;
+        } else if (*p != ' ' && *p != '-' && !(*p == '+' && digits == 0)) {
+            return false;
+        }
+    }
+    while (*arg == ' ' || *arg == '+') {
+        arg++;
+    }
+    return (digits == 10 || (digits == 11 && arg[0] == '0') || (digits == 12 && arg[0] == '9' && arg[1] == '1')) &&
+           sms_number_last10(arg, out);
+}
+
 bool sms_number_same(const char *a, const char *b)
 {
     char x[11], y[11];
@@ -574,4 +591,17 @@ void sms_copy_body(char *out, size_t size, const char *src, size_t len)
 bool sms_has_keyword(const char *body)
 {
     return find_nocase(body, "VARSHA") != NULL;
+}
+
+int sms_seen_in_hour(const sms_seen_t *s, const char *from, const char *ts)
+{
+    char num[11], t[18];
+    int n = 0;
+    if (!sms_number_last10(from, num) || !ts17(ts, t)) {
+        return 0;
+    }
+    for (int i = 0; i < SMS_SEEN_MAX; i++) {
+        n += (strcmp(s->e[i].num, num) == 0 && strncmp(s->e[i].ts, t, 11) == 0);     /* "yy/MM/dd,hh" */
+    }
+    return n;
 }

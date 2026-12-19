@@ -61,6 +61,14 @@ static bool iap_write_remote_page(const void *src_buf)
     return ok;
 }
 
+/* Ends what a setter began with vTaskSuspendAll (the calls nest) */
+static bool settings_save(const uint8_t *page)
+{
+    const bool ok = iap_write_sector1(page, 256);
+    xTaskResumeAll();
+    return ok;
+}
+
 static bool iap_write_sector1_pages(void)
 {
     const void *src_buf = s_sector_src;
@@ -269,9 +277,10 @@ bool flash_nvram_set_profile(int profile)
 {
     uint8_t sector_buf[256] __attribute__((aligned(4)));
     uint32_t tag = FW_PROFILE_TAG | ((uint32_t)profile & 0xFFUL);
+    vTaskSuspendAll();  /* 7.07: to settings_save: another task's change in between would be lost */
     memcpy(sector_buf, (const void *)PARAM_SECTOR_ADDR, 256);
     memcpy(sector_buf + offsetof(station_nvram_params_t, profile_tag), &tag, sizeof(tag));
-    return iap_write_sector1(sector_buf, 256);
+    return settings_save(sector_buf);
 }
 
 #define RAIN_RESET_TAG 0x52535452UL /* 'RTSR' */
@@ -292,10 +301,11 @@ bool flash_nvram_set_rain_reset_seq(uint32_t seq)
     }
     static uint8_t sector_buf[256] __attribute__((aligned(4)));   /* Static: called from the UI task */
     uint32_t tag = RAIN_RESET_TAG;
+    vTaskSuspendAll();  /* 7.07: to settings_save: another task's change in between would be lost */
     memcpy(sector_buf, (const void *)PARAM_SECTOR_ADDR, 256);
     memcpy(sector_buf + offsetof(station_nvram_params_t, rain_reset_tag), &tag, sizeof(tag));
     memcpy(sector_buf + offsetof(station_nvram_params_t, rain_reset_seq), &seq, sizeof(seq));
-    return iap_write_sector1(sector_buf, 256);
+    return settings_save(sector_buf);
 }
 
 const char *flash_nvram_get_location_date(void)
@@ -308,6 +318,7 @@ bool flash_nvram_set_location(int32_t lat_udeg, int32_t lon_udeg, const char *da
 {
     /* On the stack: this runs rarely, and permanent RAM is short */
     uint8_t sector_buf[256] __attribute__((aligned(4)));
+    vTaskSuspendAll();  /* 7.07: to settings_save: another task's change in between would be lost */
     memcpy(sector_buf, (const void *)PARAM_SECTOR_ADDR, 256);
 
     memcpy(sector_buf + offsetof(station_nvram_params_t, gps_lat_udeg), &lat_udeg, sizeof(lat_udeg));
@@ -318,7 +329,7 @@ bool flash_nvram_set_location(int32_t lat_udeg, int32_t lon_udeg, const char *da
     if (date) {
         strncpy((char *)(sector_buf + offset), date, size - 1);
     }
-    return iap_write_sector1(sector_buf, 256);
+    return settings_save(sector_buf);
 }
 
 const char *flash_nvram_get_calib_result(void)
@@ -332,13 +343,14 @@ bool flash_nvram_set_calib_result(const char *result)
     if (!result) return false;
 
     static uint8_t sector_buf[256] __attribute__((aligned(4)));
+    vTaskSuspendAll();  /* 7.07: to settings_save: another task's change in between would be lost */
     memcpy(sector_buf, (const void *)PARAM_SECTOR_ADDR, 256);
 
     size_t offset = offsetof(station_nvram_params_t, calib_result);
     memset(sector_buf + offset, 0, sizeof(((station_nvram_params_t *)0)->calib_result));
     strncpy((char *)(sector_buf + offset), result, sizeof(((station_nvram_params_t *)0)->calib_result) - 1);
 
-    return iap_write_sector1(sector_buf, 256);
+    return settings_save(sector_buf);
 }
 
 void flash_nvram_note_last_logged(const char *last_logged_str)
@@ -353,6 +365,7 @@ bool flash_nvram_set_last_logged(const char *last_logged_str)
     if (!last_logged_str || strlen(last_logged_str) < 5) return false;
 
     static uint8_t sector_buf[256] __attribute__((aligned(4)));
+    vTaskSuspendAll();  /* 7.07: to settings_save: another task's change in between would be lost */
     memcpy(sector_buf, (const void *)PARAM_SECTOR_ADDR, 256);
 
     /* Update last_logged at offset */
@@ -360,7 +373,7 @@ bool flash_nvram_set_last_logged(const char *last_logged_str)
     memset(sector_buf + offset, 0, sizeof(((station_nvram_params_t *)0)->last_logged));
     strncpy((char *)(sector_buf + offset), last_logged_str, sizeof(((station_nvram_params_t *)0)->last_logged) - 1);
 
-    bool ok = iap_write_sector1(sector_buf, 256);
+    bool ok = settings_save(sector_buf);
     if (ok) {
         strncpy(s_active_last_logged, last_logged_str, sizeof(s_active_last_logged) - 1);
         s_active_last_logged[sizeof(s_active_last_logged) - 1] = '\0';
@@ -370,10 +383,11 @@ bool flash_nvram_set_last_logged(const char *last_logged_str)
 
 bool flash_nvram_set_station_id(const char *new_id)
 {
-    if (!new_id || strlen(new_id) < 4) return false;
+    if (!new_id || strlen(new_id) < 4 || strspn(new_id, "0") == strlen(new_id)) return false;    /* 7.07: nor all zeros */
 
     static uint8_t sector_buf[256] __attribute__((aligned(4)));
     /* Read existing 256 bytes from Sector 1 to preserve other station parameters */
+    vTaskSuspendAll();  /* 7.07: to settings_save: another task's change in between would be lost */
     memcpy(sector_buf, (const void *)PARAM_SECTOR_ADDR, 256);
 
     /* Update station ID at offset 0: up to 8 digits and a NUL, in bytes 0-11 (nothing else there) */
@@ -383,7 +397,7 @@ bool flash_nvram_set_station_id(const char *new_id)
     strncpy((char *)sector_buf, new_id, id_len);
     sector_buf[id_len] = '\0';
 
-    bool ok = iap_write_sector1(sector_buf, 256);
+    bool ok = settings_save(sector_buf);
     if (ok) {
         /* Update active RAM cache ONLY when flash write was verified 100% in silicon */
         strncpy(s_active_station_id, (char *)sector_buf, sizeof(s_active_station_id) - 1);

@@ -594,34 +594,22 @@ static bool clock_is_valid(void)
 
 /* ESP32 flow: the modem's clock may not have heard from the network, so it only sets the RTC
  * when the RTC has no valid time at all */
+static bool read_network_ts14(char ts14[16]);
+
 static bool sim7600_sync_time_step(void)
 {
     if (clock_is_valid()) {
         return true;
     }
 
-    char capture[128];
-    clear_rx();
-    send_raw("AT+CCLK?\r\n");
-    if (wait_response("+CCLK:", 2000, capture, sizeof(capture))) {
-        char *p = strstr(capture, "+CCLK: \"");
-        if (p) {
-            int yr = 0, mo = 0, da = 0, hr = 0, mi = 0, se = 0;
-            if (text_scan(p + 8, "%d/%d/%d,%d:%d:%d", &yr, &mo, &da, &hr, &mi, &se) >= 5) {
-                if (yr < 100) yr += 2000;
-                if (da >= 1 && da <= 31 && mo >= 1 && mo <= 12 && yr >= 2024 && yr <= 2079) {
-                    char ts14[16];
-                    snprintf(ts14, sizeof(ts14), "%04d%02d%02d%02d%02d%02d",
-                             yr, mo, da, hr, mi, (se >= 0 && se <= 59) ? se : 0);
-                    hal_power_sync_rtc(ts14);
-                    intermcu_update_time(ts14);
-                    storage_log_debug("RTC", "DS1338 RTC synced from cellular tower time");
-                    return true;
-                }
-            }
-        }
+    char ts14[16];
+    if (!read_network_ts14(ts14)) {     /* 7.07: hour and minute range-checked too */
+        return false;
     }
-    return false;
+    hal_power_sync_rtc(ts14);
+    intermcu_update_time(ts14);
+    storage_log_debug("RTC", "DS1338 RTC synced from cellular tower time");
+    return true;
 }
 
 /* While sending is stopped (VARSHA STOP) no server answer corrects the clock, and a CTRL keeping
@@ -2143,7 +2131,13 @@ static bool __attribute__((noinline)) http_post_modem_stack(const http_endpoint_
     if (length > 0) {
         clear_rx();
         send_raw("AT+HTTPREAD=0,512\r\n");
-        wait_response("+HTTPREAD:", 10000, s_http_capture, sizeof(s_http_capture));
+        if (!wait_response("+HTTPREAD:", 10000, s_http_capture, sizeof(s_http_capture))) {
+            /* 7.07: the answer could not be read: it may be a refusal, so it is not taken as delivered */
+            storage_log_debug("ERROR", "Server's answer could not be read: record kept");
+            s_post_answered = false;
+            s_post_unanswered = true;
+            goto done;
+        }
     }
     storage_log_http(s_http_capture);
 
@@ -3631,7 +3625,9 @@ static void sms_run(sms_in_t *m, const telemetry_data_t *telemetry)
     if (sms_cmd_needs_office(cmd) && !sender_is_office(m->from, &r)) {
         snprintf(out, osz, "STN %s: NOT ALLOWED from %s (office numbers only)", stn, from10);
         storage_log_debug("ERROR", "SMS command refused: sender is not an office number");
-        reply(m->from, out);
+        if (sms_seen_in_hour(&s_seen, m->from, m->ts) < 2) {    /* 7.07: the first in an hour: each answer costs an SMS */
+            reply(m->from, out);
+        }
         return;
     }
 
@@ -3670,10 +3666,11 @@ static void sms_run(sms_in_t *m, const telemetry_data_t *telemetry)
         /* Only a fresh one (review, v6.9.51): an SMS can wait hours for a listening slot, and an old
          * time set now moves the clock back over slots already sent. Its age is measured against the
          * network's time, not this unit's clock, which may be the very thing that is wrong (a fast
-         * clock refused every SET_TIME; review, v6.9.52). No network time: it runs. */
+         * clock refused every SET_TIME; review, v6.9.52). 7.07: no network time: against this unit's (it ran,
+         * hours old or not). A valid clock that is ahead then refuses it; the server's time corrects that one. */
         long set_age = 0;
         char net_ts[16];
-        if (read_network_ts14(net_ts) && sms_age_minutes(m->ts, net_ts, &set_age) &&
+        if (sms_age_minutes(m->ts, read_network_ts14(net_ts) ? net_ts : telemetry->present_time, &set_age) &&
             set_age > SMS_SET_TIME_MAX_AGE_MIN) {
             snprintf(out, osz, "STN %s TIME NOT SET: SMS was %ld min old. Send it again", stn, set_age);
         } else if (sms_parse_time(arg, ts) && intermcu_ts14_believable(ts)) {
@@ -3756,8 +3753,8 @@ static void sms_run(sms_in_t *m, const telemetry_data_t *telemetry)
     case SMS_CMD_ADD_NUM:
     case SMS_CMD_DEL_NUM: {
         char num[11];
-        if (!sms_number_last10(arg, num)) {
-            snprintf(out, osz, "STN %s NUMBER NOT CHANGED: give 10 digits", stn);
+        if (!sms_one_number(arg, num)) {
+            snprintf(out, osz, "STN %s NUMBER NOT CHANGED: give one 10-digit number", stn);
             break;
         }
         int at = -1, free_at = -1;
@@ -3971,7 +3968,12 @@ int sim7600_check_incoming_sms(const telemetry_data_t *telemetry, bool in_slot)
         snprintf(del, sizeof(del), "AT+CMGD=%d\r\n", s_inbox[i].index);
         clear_rx();
         send_raw(del);
-        wait_response("OK", 2000, NULL, 0);
+        if (!wait_response("OK", 5000, NULL, 0)) {
+            /* 7.07: still on the SIM, so it would run again at the next check: not run until it can be deleted */
+            storage_log_debug("ERROR", "SMS not deleted: not run, tried again");
+            s_inbox[i].body[0] = '\0';
+            s_inbox[i].from[0] = '\0';
+        }
     }
     /* v6.9.55: one the network delivered again (same sender, centre stamp and text as one already
      * handled) is not answered again */

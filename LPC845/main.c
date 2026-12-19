@@ -2430,7 +2430,7 @@ void USART1_IRQHandler(void)
 				uart_recv_state1 = WAITING_FOR_STX1;*/
 				//uart_recv_state1 = CMD_RECVD1;
 			}
-			if(recv_cnt1 >= RBUF_SIZE)
+			if(recv_cnt1 >= (int)sizeof(gc_recv_buf1))	//v1.19: was RBUF_SIZE (120): noise or a long message wrote past the 32 bytes
 				uart_recv_state1 = WAITING_FOR_STX1;
 			break;
 		case CMD_RECVD1:

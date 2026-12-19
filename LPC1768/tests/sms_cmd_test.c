@@ -79,6 +79,23 @@ int main(void)
     T(sms_number_last10("+919980945474", n) && strcmp(n, "9980945474") == 0);
     T(sms_number_last10("09980945474", n) && strcmp(n, "9980945474") == 0);
     T(!sms_number_last10("12345", n));
+    T(sms_one_number("9980945474", n) && strcmp(n, "9980945474") == 0);
+    T(sms_one_number("+91 99809-45474", n) && strcmp(n, "9980945474") == 0);
+    T(sms_one_number("09980945474", n) && strcmp(n, "9980945474") == 0);
+    T(!sms_one_number("9980945474 2", n) && !sms_one_number("9980945474 9480012345", n) && !sms_one_number("998094547", n));
+    T(!sms_one_number("", n) && !sms_one_number("99809x45474", n) && !sms_one_number("9980945474+", n));
+    {
+        sms_seen_t h; bool ch = false;
+        sms_seen_clear(&h);
+        const char *a = "+919980945474";
+        sms_seen_repeat(&h, a, "26/12/19,10:05:00+22", "x", &ch);
+        T(sms_seen_in_hour(&h, a, "26/12/19,10:05:00+22") == 1);
+        sms_seen_repeat(&h, "+919480012345", "26/12/19,10:06:00+22", "x", &ch);
+        sms_seen_repeat(&h, a, "26/12/19,10:59:00+22", "y", &ch);
+        T(sms_seen_in_hour(&h, a, "26/12/19,10:59:00+22") == 2);
+        sms_seen_repeat(&h, a, "26/12/19,11:01:00+22", "z", &ch);
+        T(sms_seen_in_hour(&h, a, "26/12/19,11:01:00+22") == 1 && sms_seen_in_hour(&h, "VM-AIRTEL", "26/12/19,11:01:00+22") == 0);
+    }
     T(sms_number_same("+919980945474", "9980945474"));
     T(!sms_number_same("+919980945475", "9980945474"));
     T(!sms_number_same("AIRTEL", "9980945474"));

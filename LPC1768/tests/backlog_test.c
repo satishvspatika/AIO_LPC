@@ -214,10 +214,10 @@ int main(void)
     check("  all 20 sent next slot", delivered(1, 20), 20);
     check("  none sent twice", dup_sends(1, 20), 0);
 
-    /* 5: sent with no answer: kept for the next slot (the server may have it), nothing set aside */
+    /* 5: sent with no answer: kept for the next slot (the server may have it), the ones after it go out (7.07) */
     reset(); queue(1, 5); s_beh[2] = 'U';
     run_slot();
-    check("no answer at #2: stops there this slot", delivered(1, 5), 1);
+    check("no answer at #2: the other four sent this slot", delivered(1, 5), 4);
     check("  not set aside", s_rejected_file, 0);
 
     /* 6: a long outage: 1500 sent entries at the front of the file, 15 waiting */
@@ -303,6 +303,30 @@ int main(void)
     run_slot(); run_slot(); run_slot();
     s_bad_from = 0; run_slot();
     check("read fault with only a set-aside record: BACKLOG.DAT kept", s_card_exists, 1);
+
+    /* 14 (7.07): a record the server never answers does not hold up the rest; aside after 8 slots, tried again later */
+    reset(); queue(1, 40); s_beh[3] = 'U';
+    run_slot();
+    check("no answer to #3: the others of the slot go", delivered(1, 40), 15);
+    run_slot(); run_slot();
+    check("  all but #3 in three slots", delivered(1, 40), 39);
+    for (int k = 0; k < 4; k++) run_slot();
+    check("  7 slots: still in the backlog", s_rejected_file, 0);
+    run_slot();
+    check("  the 8th: moved to REJECTED.TXT", s_rejected_file, 1);
+    check("  backlog count 0", s_count, 0);
+    run_slot_at(35);
+    check("  first retry not answered: not final yet", s_final_notes, 0);
+    s_beh[3] = 'O'; run_slot_at(38);
+    check("  answered at the next retry: delivered", s_delivered[3], 1);
+    check("  nothing sent twice", dup_sends(1, 40), 0);
+    /* 15 (7.07): nothing is answered: the network, no strikes, the backlog waits */
+    reset(); queue(1, 5); for (int k = 1; k <= 5; k++) s_beh[k] = 'U';
+    for (int k = 0; k < 20; k++) run_slot();
+    check("nothing answered for 20 slots: all 5 kept", s_rejected_file, 0);
+    for (int k = 1; k <= 5; k++) s_beh[k] = 'O';
+    run_slot();
+    check("  then all 5 sent", delivered(1, 5), 5);
 #endif
 
     printf("%s (%d failed)\n", s_fails ? "FAILED" : "ALL PASSED", s_fails);
