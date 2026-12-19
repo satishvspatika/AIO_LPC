@@ -151,7 +151,7 @@ staging and the record log (0x38000-0x80000).
 | Debug log ring buffer | 1,792 B (trimmed from 2,048 in v6.9.10) |
 | HTTP request and capture buffers | 1 KB each |
 | FatFs work areas | about 1.1 KB |
-| **Free for the interrupt stack** | **about 16.8 KB** (variables end at 0x10003CB4) since v6.9.11; was 764 B in v6.9.10 |
+| **Free for the interrupt stack** | **about 6 KB** from 7.07 (variables end about 0x10006890); about 2 KB in 7.06, 16.8 KB in v6.9.11 |
 
 The top 32 B of RAM are reserved for the IAP flash routines. RTC registers GPREG0-4 survive a reset and are used for
 crash notes (GPREG0-1) and the fault restart count (GPREG4).
@@ -890,6 +890,7 @@ Unit 1922 (KSNDMC_TRG, Airtel IoT SIM) unless noted.
 | Old 4G registration taken in 2G-only mode | Fixed in v6.9.63 (1922, 18 Nov 11:31): "straight to 2G" set CNMP=13, then the LTE `+CEREG: 0,1` the modem booted with was taken as LTE at once; data took 17 s while the radio changed and the plan learned 4G works. In 2G-only mode CEREG is now ignored and CGREG counts only once COPS shows the modem off LTE |
 | First `AT+CGACT` wait | v6.9.63: 12 s (was 25 s). 1922, 18 Nov 09:16 on 2G: no answer in 25 s, the retry OK in under 1 s. The second try keeps 25 s. Check on the next card: how often a first try took over 12 s and still succeeded |
 | Flash, 7.06 | BIHAR 130,520 of 131,072 bytes (552 spare), KSNDMC_TRG 130,228, KSNDMC_TWS 129,396. Least task stack spare: Modem 440 B (static count) |
+| Room made for 7.07 (19 Dec 2026; no feature changed) | Bihar 125,140 of 131,072 bytes (5,932 free; was about 550), KSNDMC_TRG 124,844, KSNDMC_TWS 123,964. (1) Fixed log lines packed by the build (`scripts/pack_log.py`), unpacked in `format_log_line`: the log reads the same. (2) `text_scan.c` in place of the C library's sscanf. (3) Kernel functions nothing calls are left out. Main RAM free for the interrupt stack: about 6 KB (it had fallen to about 2 KB): the debug ring and the two SMS lists are in AHB SRAM after the heap (0x20081000-0x20081EFF), which start-up does not clear. The heap stays at 0x2007C000. Least task stack spare: Modem 424 B (static count). Host-tested; not run on a unit |
 | 7.06 fixes | Host-tested (`tests/backlog_test.c` 11-13, `tests/sms_list_test.c`, `tests/record_twice_test.c`) and built; not run on a unit |
 | Flash | v6.9.63 (with CTRL by OTA, after shortening 77 long log lines, about 2.1 KB): BIHAR 130,296 of 131,072 bytes (776 spare), KSNDMC_TRG 129,988, KSNDMC_TWS 129,744. About 25 KB of the image is text strings: the next room comes from there |
 

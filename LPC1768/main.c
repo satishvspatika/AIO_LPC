@@ -21,11 +21,10 @@
 #include <string.h>
 #include <stdlib.h>
 
-/* v6.9.65: the C library's sscanf and snprintf name malloc, realloc and free for cases this firmware
- * never reaches: sscanf pushing back a character it did not read, and asprintf's growing buffer
- * (snprintf writes into a fixed buffer). That pulled in the C library's heap and sbrk: about 650 bytes of
- * flash, and a heap nothing should use (FreeRTOS has its own). Answering "no memory" makes either
- * case fail cleanly: sscanf returns what it matched so far, the print stops. Nothing is ever
+/* v6.9.65: the C library's snprintf names malloc, realloc and free for a case this firmware
+ * never reaches: asprintf's growing buffer (snprintf writes into a fixed buffer; sscanf is gone, 7.07). That pulled in the C library's heap and sbrk: about 650 bytes of
+ * flash, and a heap nothing should use (FreeRTOS has its own). Answering "no memory" makes
+ * it fail cleanly: the print stops. Nothing is ever
  * handed out, so free has nothing to do. */
 struct _reent;
 __attribute__((used)) void *_malloc_r(struct _reent *r, size_t n)   /* used: only the C library calls these (LTO) */

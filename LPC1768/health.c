@@ -27,6 +27,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "text_scan.h"
 
 #define HEALTH_TAIL_BYTES   9000    /* 96 rows of about 70 bytes, with room */
 #define DAY_SEC             86400L
@@ -401,7 +402,7 @@ static void load_counts(unsigned *wdt, unsigned *rst)
     char text[24];
     *wdt = *rst = 0;
     if (storage_state_load(HEALTH_FILENAME, text, sizeof(text))) {
-        sscanf(text, "%u %u", wdt, rst);
+        text_scan(text, "%u %u", wdt, rst);
     }
 }
 

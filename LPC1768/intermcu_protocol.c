@@ -7,6 +7,7 @@
 #include <string.h>
 #include <stdlib.h>
 #include <stdio.h>
+#include "text_scan.h"
 
 #define FRAME_MAX_LEN 176
 
@@ -227,7 +228,7 @@ bool intermcu_parse_server_time(const char *http_response, char *out_ts14, size_
 
     int da = 0, yr = 0, hr = 0, mi = 0, se = 0;
     char mon[4] = "";
-    if (sscanf(p, "%d %3s %d %d:%d:%d", &da, mon, &yr, &hr, &mi, &se) != 6) {
+    if (text_scan(p, "%d %3s %d %d:%d:%d", &da, mon, &yr, &hr, &mi, &se) != 6) {
         return false;
     }
     const char *found = strstr(months, mon);

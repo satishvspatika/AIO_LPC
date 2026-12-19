@@ -24,11 +24,11 @@ cc $F -I$R/LPC1768 -o $O/npt $R/LPC1768/tests/net_policy_test.c $R/LPC1768/net_p
 cc $F -I$R/LPC1768 -o $O/smst $R/LPC1768/tests/sms_cmd_test.c $R/LPC1768/sms_cmd.c && $O/smst | tail -1
 # Firmware over the air: the download logic (pretend server, card and clock), and the modem reply
 # parser taken as it stands from the driver
-cc $F -DOTA_STOP_BEFORE_SLOT_S_FOR_TEST=330 -I$R/LPC1768/tests/host_stubs -I$R/LPC1768 -o $O/otat $R/LPC1768/tests/ota_test.c $R/LPC1768/ota.c && $O/otat | tail -1
+cc $F -DOTA_STOP_BEFORE_SLOT_S_FOR_TEST=330 -I$R/LPC1768/tests/host_stubs -I$R/LPC1768 -o $O/otat $R/LPC1768/tests/ota_test.c $R/LPC1768/ota.c $R/LPC1768/text_scan.c && $O/otat | tail -1
 sed -n '/^static size_t __attribute__((noinline)) get_collect/,/^const char \*sim7600_http_get/p' $R/LPC1768/sim7600_driver.c | sed '$d' > $O/get_collect.inc
 cc $F -I$O -o $O/otag $R/LPC1768/tests/ota_get_test.c && $O/otag | tail -1
 # Health report (v6.9.60): built from a pretend SLOTS.CSV
-cc $F -I$R/LPC1768/tests/host_stubs -I$R/LPC1768 -o $O/hlt $R/LPC1768/tests/health_test.c $R/LPC1768/health.c && $O/hlt | tail -1
+cc $F -I$R/LPC1768/tests/host_stubs -I$R/LPC1768 -o $O/hlt $R/LPC1768/tests/health_test.c $R/LPC1768/health.c $R/LPC1768/text_scan.c && $O/hlt | tail -1
 # 7.02: the SD backlog slot after slot against a pretend server, from the firmware's own code
 # (storage_log.c's backlog section, main.c post_backlog_record and the slot's backlog loop)
 sed -n '/Backlog Records Management on SD Card/,/^\/\* Firmware files/p' $R/LPC1768/storage_log.c | sed '1,2d;$d' > $O/bk_store.inc
@@ -56,3 +56,9 @@ cc $F -I$O -o $O/rtw $R/LPC1768/tests/record_twice_test.c && $O/rtw | tail -1
 # 7.06: the rain total returned to a restarted CTRL, checked against what it then reports
 sed -n '/RAIN_RETURN_BEGIN/,/RAIN_RETURN_END/p' $R/LPC1768/main.c > $O/rain_return.inc
 cc $F -I$O -I$R/LPC1768 -o $O/rrt $R/LPC1768/tests/rain_return_test.c && $O/rrt | tail -1
+# 7.07: the small sscanf against the C library's, with every format the sources use
+cc $F -I$R/LPC1768 -o $O/tst $R/LPC1768/tests/text_scan_test.c $R/LPC1768/text_scan.c && $O/tst $(ls $R/LPC1768/*.c | grep -v text_scan) | tail -1
+# 7.07: the packed log lines read the same as the plain ones
+python3 $R/scripts/pack_log.py $R/LPC1768 $O/packed > /dev/null
+{ sed -n '/^#ifdef LOG_PACKED/,/^}/p' $R/LPC1768/storage_log.c; sed -n '/^static char log_text_next/,/^}/p;/^static int format_log_line/,/^}/p' $R/LPC1768/storage_log.c; } > $O/log_line.inc
+cc $F -I$O -I$O/packed -o $O/lpt $R/LPC1768/tests/log_pack_test.c && $O/lpt | tail -1

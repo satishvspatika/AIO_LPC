@@ -13,6 +13,7 @@
 
 # Intermediate build objects generated during LPC1768 build
 LPC1768/Debug/*.o
+LPC1768/Debug/packed/
 LPC1768/Debug/*/*.o
 LPC1768/Debug/*/*/*.o
 LPC1768/Debug/*/*/*/*.o

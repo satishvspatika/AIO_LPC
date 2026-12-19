@@ -33,9 +33,6 @@ int c_rainfall;
 int u_rainfall;
 
 
-int ftp_line_cnt;
-int ftp_rec_no;
-int ftp_flag[20];
 
 
 #define WDT_DISK_OK 	1
@@ -80,7 +77,6 @@ int update_present_day_flag;
 int update_previous_day_flag;
 int sleep_mode;
 
-int check_prev_day_ftp;
 
 int gi_sim_state, gi_sim_reg, gi_http_error;
 int gUi_Active;
@@ -136,11 +132,10 @@ int fill_data_in_flash;
 int present_sample_no;
 int set_time_to_rtc;
 int store_flags_in_flash;
-uint8_t store_in_disk, http_sent, ftp_sent;
+uint8_t store_in_disk, http_sent;
 
 int gps_found;
 int http_status;
-int ftp_status;
 char dump_buf[200];
 
 char gc_version_sdc[16];
@@ -155,11 +150,7 @@ char msg_data[40];
 
 int latest_Sector, oldest_Sector;
 
-int store_ftp_sdc;
-char ftp_rec[64];
 float f_bat_volt1, f_bat_volt2;
-int ftp_rf;
-int ftp_in_sdc;
 float f_temp, f_humid, f_ws;
 int f_wd;
 
@@ -178,7 +169,6 @@ int f_wd;
 char gc_apn_str[20], gc_apn_user_name[16], gc_apn_user_pwd[16];
 char gc_operator_name[16];
 //int oldPosn, recentPosn;
-char gc_ftp_put_file[64];
 
 
 typedef struct{
@@ -260,16 +250,6 @@ typedef struct{
 	int gi_http_server_port1;
 	int gi_http_server_port2;
 
-	char gc_ftp_server_name1[32];
-	char gc_ftp_server_name2[32];
-	char gc_ftp_user1[32];
-	char gc_ftp_user2[32];
-	char gc_ftp_pwd1[32];
-	char gc_ftp_pwd2[32];
-	char gc_ftp_path1[32];
-	char gc_ftp_path2[32];
-	int gi_ftpserver_port1;
-	int gi_ftpserver_port2;
 
 	char gc_master_gsm[16];
 	char gc_universal_gsm[16];
@@ -346,7 +326,6 @@ typedef struct{
 
 
 	uint8_t http_status;
-	uint8_t ftp_status;
 	uint8_t sms_status;
 	uint8_t disk_status;
 

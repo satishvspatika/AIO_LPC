@@ -56,6 +56,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "text_scan.h"
 
 #define OTA_PIECE               1024U   /* The reply (headers + this) must fit the driver's 2 KB buffer */
 #define OTA_MAX_FILE            600000UL
@@ -240,7 +241,7 @@ static void ota_read_state(ota_state_t *o, char *text, size_t text_size)
     o->why = '-';
     /* LPC 7.03: the card's OTA.DAT while the card works (every version writes it), else the flash copy */
     if (storage_sd_is_ok() && storage_state_load(OTA_STATE_FILENAME, text, text_size) &&
-        sscanf(text, "%8lx %8lx %lu %c %c %u", &file_crc, &image_crc, &size, &phase, &why, &n) >= 4 &&
+        text_scan(text, "%8lx %8lx %lu %c %c %u", &file_crc, &image_crc, &size, &phase, &why, &n) >= 4 &&
         strchr("DIFdifL", phase) && phase != '\0') {
         o->file_crc = file_crc;
         o->image_crc = image_crc;
@@ -296,7 +297,7 @@ static void ota_server_into(char *host_out, size_t host_size, uint16_t *port_out
     snprintf(host_out, host_size, "%s", OTA_SERVER_HOST);
     if (storage_state_load(OTA_SERVER_FILENAME, text, text_size)) {
         char host[sizeof(s_host)] = "";
-        if (sscanf(text, "%43s %u", host, &port) >= 1 && strchr(host, '.') && port > 0 && port < 65536) {
+        if (text_scan(text, "%43s %u", host, &port) >= 1 && strchr(host, '.') && port > 0 && port < 65536) {
             snprintf(host_out, host_size, "%s", host);
         } else {
             port = OTA_SERVER_PORT;
@@ -869,7 +870,7 @@ void ota_slot_step(int slot)
     /* v6.9.63: "OTA CTRL" offers a CTRL file, in the same form as "OTA FW" */
     const bool ctrl = (strncmp(answer, "OTA CTRL ", 9) == 0);
     const char want = ctrl ? 'd' : to_flash ? 'L' : 'D';
-    if (sscanf(answer + (ctrl ? 9 : 7), "%lu %8lx %8lx", &size, &file_crc, &image_crc) != 3 ||
+    if (text_scan(answer + (ctrl ? 9 : 7), "%lu %8lx %8lx", &size, &file_crc, &image_crc) != 3 ||
         (!ctrl && strncmp(answer, "OTA FW ", 7) != 0)) {
         ota_log("OTA", "OTA: nothing new");
         if (s_st.phase == 'D' || s_st.phase == 'd' || s_st.phase == 'L') {

@@ -23,7 +23,8 @@ static bool s_fs_mounted = false;
 static volatile bool s_debug_dump_enabled = true;
 static volatile bool s_debug_decided = false;
 
-static char s_ring_buffer[RING_BUFFER_SIZE];
+/* 7.07: in AHB SRAM (after the FreeRTOS heap, which stays at 0x2007C000), for main RAM. Start-up does not clear that: only what was written (tail to head) is read */
+static char s_ring_buffer[RING_BUFFER_SIZE] __attribute__((section(".bss.$RamAHB32")));
 static volatile uint16_t s_head = 0;
 static volatile uint16_t s_tail = 0;
 static volatile uint32_t s_dropped_lines = 0; /* Lines lost because the ring buffer was full */
@@ -117,6 +118,33 @@ void storage_log_timer_step_10ms(void)
     disk_timerproc();
 }
 
+/* 7.07: a message's characters one at a time. The build packs the fixed log lines (scripts/pack_log.py, about
+ * 3 KB of flash): such a text starts with 0x01, and a byte from 0x80 stands for two others in s_log_pairs.
+ * Any other message is passed on as it is. */
+#ifdef LOG_PACKED
+#include "log_pack_dict.h"
+#else
+#define LOG_PACK_DEPTH 1
+static const unsigned char s_log_pairs[1][2] = {{0, 0}};
+#endif
+typedef struct {
+    const unsigned char *p;
+    bool packed;
+    uint8_t held;
+    unsigned char hold[LOG_PACK_DEPTH];
+} log_text_t;
+
+static char log_text_next(log_text_t *t)
+{
+    unsigned char c = t->held ? t->hold[--t->held] : *t->p ? *t->p++ : 0;
+    while (t->packed && c >= 0x80 && t->held < LOG_PACK_DEPTH &&
+           (size_t)(c - 0x80) < sizeof(s_log_pairs) / sizeof(s_log_pairs[0])) {
+        t->hold[t->held++] = s_log_pairs[c - 0x80][1];
+        c = s_log_pairs[c - 0x80][0];
+    }
+    return (char)c;
+}
+
 /* Builds one log line. Modem replies arrive as several lines: joining them here means every
  * line in the log starts with its time. Returns the length. */
 static int format_log_line(char *line, size_t size, const char *ts, const char *tag, const char *msg)
@@ -129,8 +157,8 @@ static int format_log_line(char *line, size_t size, const char *ts, const char *
     size_t limit = size - 6; /* Room for "..." and the line ending */
     size_t len = (size_t)prefix;
     bool truncated = false;
-    for (const char *p = msg; *p; p++) {
-        char c = *p;
+    log_text_t text = { (const unsigned char *)msg, msg[0] == '\001', 0, {0} };
+    for (char c; (c = log_text_next(&text)) != '\0'; ) {
         if (c == '\r' || c == '\n') {
             c = ' ';
         } else if ((unsigned char)c < 0x20 || (unsigned char)c > 0x7E) {

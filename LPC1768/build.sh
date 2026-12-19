@@ -89,34 +89,42 @@ with open(sys.argv[4], 'w') as f:
 print(f"CTRL ROM loader route: stub {len(stub)} B, rescue {len(rescue)} B, CTRL bootloader {len(boot)} B")
 EOF_ISP
 
+# 7.07: the fixed log lines packed (about 3 KB): the sources below are compiled from copies with those texts
+# packed; storage_log.c unpacks them, so the log reads the same. See scripts/pack_log.py.
+PACK_DIR="${OUT_DIR}/packed"
+python3 "${SCRIPTS_DIR}/pack_log.py" "${LPC_DIR}" "${PACK_DIR}"
+PACK_FLAGS="-DLOG_PACKED -I${PACK_DIR}"
+
 # Compile modular sources
-${CC} ${CFLAGS} -I"${OUT_DIR}" "${LPC_DIR}/ctrl_isp.c" -o "${OUT_DIR}/ctrl_isp.o"
-${CC} ${CFLAGS} "${LPC_DIR}/ctrl_isp_core.c" -o "${OUT_DIR}/ctrl_isp_core.o"
-${CC} ${CFLAGS} "${LPC_DIR}/main.c" -o "${OUT_DIR}/main.o"
-${CC} ${CFLAGS} "${LPC_DIR}/hal_power.c" -o "${OUT_DIR}/hal_power.o"
-${CC} ${CFLAGS} "${LPC_DIR}/intermcu_protocol.c" -o "${OUT_DIR}/intermcu_protocol.o"
-${CC} ${CFLAGS} "${LPC_DIR}/telemetry_formatter.c" -o "${OUT_DIR}/telemetry_formatter.o"
-${CC} ${CFLAGS} "${LPC_DIR}/sim7600_driver.c" -o "${OUT_DIR}/sim7600_driver.o"
-${CC} ${CFLAGS} "${LPC_DIR}/ui_display.c" -o "${OUT_DIR}/ui_display.o"
-${CC} ${CFLAGS} "${LPC_DIR}/storage_log.c" -o "${OUT_DIR}/storage_log.o"
-${CC} ${CFLAGS} "${LPC_DIR}/flash_nvram.c" -o "${OUT_DIR}/flash_nvram.o"
-${CC} ${CFLAGS} "${LPC_DIR}/flash_log.c" -o "${OUT_DIR}/flash_log.o"
-${CC} ${CFLAGS} "${LPC_DIR}/fw_app.c" -o "${OUT_DIR}/fw_app.o"
-${CC} ${CFLAGS} "${LPC_DIR}/health.c" -o "${OUT_DIR}/health.o"
-${CC} ${CFLAGS} "${LPC_DIR}/fw_update.c" -o "${OUT_DIR}/fw_update.o"
-${CC} ${CFLAGS} "${LPC_DIR}/fw_ctrl.c" -o "${OUT_DIR}/fw_ctrl.o"
-${CC} ${CFLAGS} "${LPC_DIR}/ota.c" -o "${OUT_DIR}/ota.o"
-${CC} ${CFLAGS} "${LPC_DIR}/errlog.c" -o "${OUT_DIR}/errlog.o"
-${CC} ${CFLAGS} "${LPC_DIR}/net_policy.c" -o "${OUT_DIR}/net_policy.o"
-${CC} ${CFLAGS} "${LPC_DIR}/sms_cmd.c" -o "${OUT_DIR}/sms_cmd.o"
+${CC} ${CFLAGS} ${PACK_FLAGS} -I"${OUT_DIR}" "${PACK_DIR}/ctrl_isp.c" -o "${OUT_DIR}/ctrl_isp.o"
+${CC} ${CFLAGS} ${PACK_FLAGS} "${PACK_DIR}/ctrl_isp_core.c" -o "${OUT_DIR}/ctrl_isp_core.o"
+${CC} ${CFLAGS} ${PACK_FLAGS} "${PACK_DIR}/main.c" -o "${OUT_DIR}/main.o"
+${CC} ${CFLAGS} ${PACK_FLAGS} "${PACK_DIR}/hal_power.c" -o "${OUT_DIR}/hal_power.o"
+${CC} ${CFLAGS} ${PACK_FLAGS} "${PACK_DIR}/intermcu_protocol.c" -o "${OUT_DIR}/intermcu_protocol.o"
+${CC} ${CFLAGS} ${PACK_FLAGS} "${PACK_DIR}/telemetry_formatter.c" -o "${OUT_DIR}/telemetry_formatter.o"
+${CC} ${CFLAGS} ${PACK_FLAGS} "${PACK_DIR}/sim7600_driver.c" -o "${OUT_DIR}/sim7600_driver.o"
+${CC} ${CFLAGS} ${PACK_FLAGS} "${PACK_DIR}/ui_display.c" -o "${OUT_DIR}/ui_display.o"
+${CC} ${CFLAGS} ${PACK_FLAGS} "${PACK_DIR}/storage_log.c" -o "${OUT_DIR}/storage_log.o"
+${CC} ${CFLAGS} ${PACK_FLAGS} "${PACK_DIR}/flash_nvram.c" -o "${OUT_DIR}/flash_nvram.o"
+${CC} ${CFLAGS} ${PACK_FLAGS} "${PACK_DIR}/flash_log.c" -o "${OUT_DIR}/flash_log.o"
+${CC} ${CFLAGS} ${PACK_FLAGS} "${PACK_DIR}/fw_app.c" -o "${OUT_DIR}/fw_app.o"
+${CC} ${CFLAGS} ${PACK_FLAGS} "${PACK_DIR}/health.c" -o "${OUT_DIR}/health.o"
+${CC} ${CFLAGS} ${PACK_FLAGS} "${PACK_DIR}/fw_update.c" -o "${OUT_DIR}/fw_update.o"
+${CC} ${CFLAGS} ${PACK_FLAGS} "${PACK_DIR}/fw_ctrl.c" -o "${OUT_DIR}/fw_ctrl.o"
+${CC} ${CFLAGS} ${PACK_FLAGS} "${PACK_DIR}/ota.c" -o "${OUT_DIR}/ota.o"
+${CC} ${CFLAGS} ${PACK_FLAGS} "${PACK_DIR}/errlog.c" -o "${OUT_DIR}/errlog.o"
+${CC} ${CFLAGS} ${PACK_FLAGS} "${PACK_DIR}/net_policy.c" -o "${OUT_DIR}/net_policy.o"
+${CC} ${CFLAGS} ${PACK_FLAGS} "${PACK_DIR}/sms_cmd.c" -o "${OUT_DIR}/sms_cmd.o"
+${CC} ${CFLAGS} ${PACK_FLAGS} "${PACK_DIR}/text_scan.c" -o "${OUT_DIR}/text_scan.o"
 mkdir -p "${OUT_DIR}/boot"
 ${CC} ${CFLAGS} "${LPC_DIR}/boot/fw_journal.c" -o "${OUT_DIR}/boot/fw_journal.o"
 ${CC} ${CFLAGS} "${LPC_DIR}/cr_startup_lpc17.c" -o "${OUT_DIR}/cr_startup_lpc17.o"
 
 # The kernel is built here so FreeRTOSConfig.h takes effect: the prebuilt library ignored its stack
-# overflow setting. -O1 is what that library used.
+# overflow setting. -O1 is what that library used. Each function in its own section (7.07): the linker
+# leaves out those nothing calls (about 0.9 KB); the code of the rest is the same.
 RTOS_DIR="${PROJECT_ROOT}/FreeRTOS_Library"
-RTOS_FLAGS="-c -mcpu=cortex-m3 -mthumb -O1 -g -fcommon -I${RTOS_DIR}/include -I${RTOS_DIR}/portable -I${RTOS_DIR}/demo_code -I${PROJECT_ROOT}/CMSISv1p30_LPC17xx/inc"
+RTOS_FLAGS="-c -mcpu=cortex-m3 -mthumb -O1 -g -fcommon -ffunction-sections -fdata-sections -I${RTOS_DIR}/include -I${RTOS_DIR}/portable -I${RTOS_DIR}/demo_code -I${PROJECT_ROOT}/CMSISv1p30_LPC17xx/inc"
 mkdir -p "${OUT_DIR}/rtos"
 for src in tasks list queue portable/port portable/heap_2; do
     ${CC} ${RTOS_FLAGS} "${RTOS_DIR}/${src}.c" -o "${OUT_DIR}/rtos/$(basename ${src}).o"
@@ -183,6 +191,7 @@ ${CC} \
   "${OUT_DIR}/errlog.o" \
   "${OUT_DIR}/net_policy.o" \
   "${OUT_DIR}/sms_cmd.o" \
+  "${OUT_DIR}/text_scan.o" \
   "${OUT_DIR}/ctrl_isp.o" \
   "${OUT_DIR}/ctrl_isp_core.o" \
   "${OUT_DIR}/boot/fw_journal.o" \

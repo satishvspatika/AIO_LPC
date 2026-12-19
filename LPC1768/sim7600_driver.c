@@ -19,6 +19,7 @@
 #include <stdlib.h>
 #include "net_policy.h"
 #include "ota.h"
+#include "text_scan.h"
 
 #define NET_VOICE_ONLY_WAIT_SEC 8   /* CREG registered: this long for data registration before going on */
 
@@ -138,8 +139,9 @@ static char s_http_capture[1024];
 static const char *s_active_apn = "";
 static const char *s_pdp_set_apn = NULL;    /* APN the contexts were set for at this modem power-on */
 static bool s_bearer_ready = false; /* AT+CGACT done since the modem last started or changed APN */
-static char s_sms_capture[1024];   /* An SMS list: about 8 messages (v6.9.41; 512 held 4) */
-static char s_sms_capture2[1024];  /* The list taken again while more arrive (v6.9.55) */
+/* 7.07: both in AHB SRAM (after the FreeRTOS heap, which stays at 0x2007C000), for main RAM. Start-up does not clear that: list_sms() fills them before any use */
+static char s_sms_capture[1024] __attribute__((section(".bss.$RamAHB32")));   /* An SMS list: about 8 messages (v6.9.41; 512 held 4) */
+static char s_sms_capture2[1024] __attribute__((section(".bss.$RamAHB32")));  /* The list taken again while more arrive (v6.9.55) */
 static sms_seen_t s_seen;          /* Messages already handled (v6.9.55), SMS_SEEN_FILENAME */
 static bool s_seen_loaded = false;
 
@@ -605,7 +607,7 @@ static bool sim7600_sync_time_step(void)
         char *p = strstr(capture, "+CCLK: \"");
         if (p) {
             int yr = 0, mo = 0, da = 0, hr = 0, mi = 0, se = 0;
-            if (sscanf(p + 8, "%d/%d/%d,%d:%d:%d", &yr, &mo, &da, &hr, &mi, &se) >= 5) {
+            if (text_scan(p + 8, "%d/%d/%d,%d:%d:%d", &yr, &mo, &da, &hr, &mi, &se) >= 5) {
                 if (yr < 100) yr += 2000;
                 if (da >= 1 && da <= 31 && mo >= 1 && mo <= 12 && yr >= 2024 && yr <= 2079) {
                     char ts14[16];
@@ -638,7 +640,7 @@ static bool read_network_ts14(char ts14[16])
     }
     char *p = strstr(capture, "+CCLK: \"");
     int yr = 0, mo = 0, da = 0, hr = 0, mi = 0, se = 0;
-    if (!p || sscanf(p + 8, "%d/%d/%d,%d:%d:%d", &yr, &mo, &da, &hr, &mi, &se) < 6) {
+    if (!p || text_scan(p + 8, "%d/%d/%d,%d:%d:%d", &yr, &mo, &da, &hr, &mi, &se) < 6) {
         return false;
     }
     if (yr < 100) yr += 2000;
@@ -756,7 +758,7 @@ static void saved_apn_load(void)
     s_saved_apn_loaded = true;
     s_saved_apn = NULL;
     s_saved_apn_iccid[0] = '\0';
-    if (!storage_state_load(APN_SAVED_FILENAME, text, sizeof(text)) || sscanf(text, "%23s %19s", iccid, name) != 2) {
+    if (!storage_state_load(APN_SAVED_FILENAME, text, sizeof(text)) || text_scan(text, "%23s %19s", iccid, name) != 2) {
         return;
     }
     for (int i = 0; s_saved_apn_names[i]; i++) {
@@ -985,7 +987,7 @@ bool sim7600_power_on(void)
     if (wait_response("+ICCID:", 2000, capture, sizeof(capture))) {
         char *p = strstr(capture, "+ICCID: ");
         if (p) {
-            sscanf(p, "+ICCID: %20s", s_modem_status.iccid);
+            text_scan(p, "+ICCID: %20s", s_modem_status.iccid);
         }
     }
 
@@ -995,7 +997,7 @@ bool sim7600_power_on(void)
         char *p = capture;
         while (*p && (*p < '0' || *p > '9')) p++;
         if (*p) {
-            sscanf(p, "%15s", imsi);
+            text_scan(p, "%15s", imsi);
         }
     }
 
@@ -1179,7 +1181,7 @@ bool sim7600_power_on(void)
         if (wait_response("+CSQ:", 1000, capture, sizeof(capture))) {
             char *p = strstr(capture, "+CSQ: ");
             if (p) {
-                sscanf(p, "+CSQ: %d,%d", &csq, &ber);
+                text_scan(p, "+CSQ: %d,%d", &csq, &ber);
                 s_modem_status.csq_val = csq;
                 s_modem_status.csq_dbm = (csq == 99) ? -113 : (-113 + 2 * csq);
                 char csq_msg[48];
@@ -1356,7 +1358,7 @@ void sim7600_worker_step(void)
             send_raw("AT+CICCID\r\n");
             if (wait_response("+ICCID:", 1500, capture, sizeof(capture))) {
                 char *p = strstr(capture, "+ICCID: ");
-                if (p) sscanf(p, "+ICCID: %20s", s_modem_status.iccid);
+                if (p) text_scan(p, "+ICCID: %20s", s_modem_status.iccid);
             }
 
             char imsi[20] = "";
@@ -1365,7 +1367,7 @@ void sim7600_worker_step(void)
             if (wait_response("OK", 1500, capture, sizeof(capture))) {
                 char *p = capture;
                 while (*p && (*p < '0' || *p > '9')) p++;
-                if (*p) sscanf(p, "%15s", imsi);
+                if (*p) text_scan(p, "%15s", imsi);
             }
 
             const char *apn = apn_for_sim(s_modem_status.iccid, imsi);
@@ -1400,7 +1402,7 @@ void sim7600_worker_step(void)
                 int csq = 99, ber = 99;
                 char *p = strstr(capture, "+CSQ: ");
                 if (p) {
-                    sscanf(p, "+CSQ: %d,%d", &csq, &ber);
+                    text_scan(p, "+CSQ: %d,%d", &csq, &ber);
                     s_modem_status.csq_val = csq;
                     s_modem_status.csq_dbm = (csq == 99) ? -113 : (-113 + 2 * csq);
                 }
@@ -1891,7 +1893,7 @@ static bool __attribute__((noinline)) http_post_tcp(const http_endpoint_t *endpo
         char *p = strstr(capture, "+IPADDR: ");
         if (p) {
             char ip_str[32] = "";
-            sscanf(p, "+IPADDR: %31s", ip_str);
+            text_scan(p, "+IPADDR: %31s", ip_str);
             snprintf(log_msg, sizeof(log_msg), "Assigned IP: %s", ip_str);
             storage_log_debug("TCP", log_msg);
             /* No usable IP means a dead data connection: restart it on the next attempt */
@@ -3189,7 +3191,7 @@ static bool status_sms(const telemetry_data_t *telem, int csq_dbm, char kind, co
         int csq = 99, ber = 99;
         char *p = strstr(csq_cap, "+CSQ: ");
         if (p) {
-            sscanf(p, "+CSQ: %d,%d", &csq, &ber);
+            text_scan(p, "+CSQ: %d,%d", &csq, &ber);
             s_modem_status.csq_val = csq;
             s_modem_status.csq_dbm = (csq == 99) ? -113 : (-113 + 2 * csq);
             csq_dbm = s_modem_status.csq_dbm;
@@ -3324,7 +3326,7 @@ const char *sim7600_build_gps_sms(char kind, const char *present_time)
     if (wait_response("+CSQ:", 2000, csq_cap, sizeof(csq_cap))) {
         int csq = 99;
         char *p = strstr(csq_cap, "+CSQ:");
-        if (p && sscanf(p + 5, "%d", &csq) == 1) {
+        if (p && text_scan(p + 5, "%d", &csq) == 1) {
             s_modem_status.csq_dbm = (csq == 99) ? -113 : (-113 + 2 * csq);
         }
     }
