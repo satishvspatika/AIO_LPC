@@ -72,7 +72,7 @@ int main(void)
     s_host = "office.name";
     PLAY({0, 0, true}, {0, 0, true}, {200, 900});
     CHECK(go(false) == 200 && strstr(s_to[0], "\"office.name\"") && strstr(s_to[1], "\"office.name\"") && strstr(s_to[2], "\"office.name\""));
-    CHECK(strstr(s_req, "Host: office.name\r\n") && s_activated == 0);
+    CHECK(!strcmp(s_req, "GET /x HTTP/1.1\r\nHost: office.name\r\nUser-Agent: aio9\r\n\r\n") && s_activated == 0);
     /* The data connection is switched on first when it is not, once */
     s_bearer_ready = false;
     PLAY({200, 900});                            CHECK(go(false) == 200 && s_activated == 1 && s_bearer_ready);

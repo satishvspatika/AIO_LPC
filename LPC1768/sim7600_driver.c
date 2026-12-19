@@ -2398,7 +2398,8 @@ const char *sim7600_http_get(const char *host, uint16_t port, const char *path, 
         if (new_connection || s_get_once) {     /* Not between a file's pieces: hundreds, each with its own check */
             radio_quiet();
         }
-        const int req_len = snprintf(s_http_req, sizeof(s_http_req), "GET %s HTTP/1.1\r\nHost: %.40s\r\n\r\n", path, host);
+        const int req_len = snprintf(s_http_req, sizeof(s_http_req), "GET %s HTTP/1.1\r\nHost: %.40s\r\nUser-Agent: aio9\r\n\r\n",
+                                     path, host);    /* 7.07: the same request as the ESP32 units' */
         snprintf(cmd, sizeof(cmd), "AT+CIPSEND=0,%d\r\n", req_len);
         clear_rx();
         send_raw(cmd);
