@@ -9,7 +9,8 @@ static uint32_t s_ms;
 static portTickType xTaskGetTickCount(void) { return s_ms; }
 static char s_http_req[1024], s_rx_temp[2048], s_get_fail[88];
 static bool s_get_open, s_get_once, s_log_quiet;
-static int s_opens, s_asks, s_at;
+static int s_opens, s_asks, s_at, s_quiet;
+static void radio_quiet(void) { s_quiet++; }
 static struct { int status; uint32_t ms; bool no_connect; } s_play[4];
 static void clear_rx(void) {}
 static void delay_ms(uint32_t ms) { s_ms += ms; }
@@ -37,7 +38,7 @@ static int s_fails, s_checks;
 #define CHECK(c) do { s_checks++; if (!(c)) { s_fails++; printf("FAIL line %d: %s\n", __LINE__, #c); } } while (0)
 static int go(bool once)
 {
-    int len, status; s_get_open = false; s_get_once = once; s_opens = s_asks = s_at = 0;
+    int len, status; s_get_open = false; s_get_once = once; s_opens = s_asks = s_at = s_quiet = 0;
     const char *b = sim7600_http_get("h", 80, "/x", &len, &status);
     if (b && status == 200) CHECK(len == 8 && !strcmp(b, "OTA NONE"));
     return b ? status : 0;
@@ -56,6 +57,11 @@ int main(void)
     PLAY({0, 1000}, {0, 15000}, {200, 900});     CHECK(go(false) == 200 && s_asks == 3);
     PLAY({0, 15000}, {400, 900}, {200, 900});    CHECK(go(false) == 400 && s_asks == 2);
     PLAY({0, 1000}, {0, 1000}, {0, 1000});       CHECK(go(false) == 0 && s_asks == 3);
+    /* The pause on 2G: with each new connection, and for each office question; not between a file's pieces */
+    PLAY({200, 900});                            CHECK(go(false) == 200 && s_quiet == 1);
+    { int len, st; s_at = s_quiet = 0; CHECK(sim7600_http_get("h", 80, "/x", &len, &st) && s_quiet == 0);
+      s_get_once = true; s_at = s_quiet = 0; CHECK(sim7600_http_get("h", 80, "/x", &len, &st) && s_quiet == 1); }
+    PLAY({400, 900}, {200, 900});                CHECK(go(true) == 200 && s_quiet == 2);
     printf("%s: http_get_test, %d checks, %d failed\n", s_fails ? "FAILED" : "ALL PASS", s_checks, s_fails);
     return s_fails ? 1 : 0;
 }

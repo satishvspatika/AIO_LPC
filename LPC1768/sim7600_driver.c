@@ -1848,6 +1848,18 @@ static bool reply_is_web_page(const char *r, const char *host)
 }
 /* WEB_PAGE_END */
 
+/* 7.07: before data is handed to the modem on 2G. Its transmit bursts (0.58 ms, every 4.6 ms) disturb the serial
+ * line to it: two office requests of 1961 reached the server with stretches of damaged characters in that very
+ * rhythm (19 Dec 2026). A record has no check on this way. A new connection has just transmitted; after a pause
+ * the radio is quiet until there is data to send. Not on 4G (never seen there); an unknown network counts as 2G. */
+#define RADIO_QUIET_MS  2000
+static void radio_quiet(void)
+{
+    if (s_net_mode != NET_4G) {
+        delay_ms(RADIO_QUIET_MS);
+    }
+}
+
 static bool __attribute__((noinline)) http_post_tcp(const http_endpoint_t *endpoint, const char *host, const char *payload, char *date_hdr_out, size_t date_hdr_size, bool *got_reply)
 {
     char log_msg[128];
@@ -1933,6 +1945,7 @@ static bool __attribute__((noinline)) http_post_tcp(const http_endpoint_t *endpo
     storage_log_debug("TCP", "TCP socket connected (+CIPOPEN: 0,0 OK)!");
 
     delay_ms(150);
+    radio_quiet();
 
     /* Step 5: Format HTTP Request Headers */
     const char *content_type = (endpoint->format == FORMAT_JSON) ? "application/json" : "application/x-www-form-urlencoded";
@@ -2067,6 +2080,7 @@ static bool __attribute__((noinline)) http_post_modem_stack(const http_endpoint_
     clear_rx();
     send_raw("AT+HTTPTERM\r\n");
     wait_response("OK", 1000, NULL, 0);
+    radio_quiet();      /* The other ways were tried just before; nothing transmits from here to HTTPACTION */
 
     clear_rx();
     send_raw("AT+HTTPINIT\r\n");
@@ -2345,6 +2359,7 @@ const char *sim7600_http_get(const char *host, uint16_t port, const char *path, 
     s_log_quiet = true;
     int tries = s_get_once ? 1 : 3;
     for (int attempt = 0; attempt < tries; attempt++) {
+        const bool new_connection = !s_get_open;
         if (!s_get_open) {
             clear_rx();
             send_raw("AT+NETOPEN?\r\n");
@@ -2373,6 +2388,9 @@ const char *sim7600_http_get(const char *host, uint16_t port, const char *path, 
                 continue;
             }
             s_get_open = true;
+        }
+        if (new_connection || s_get_once) {     /* Not between a file's pieces: hundreds, each with its own check */
+            radio_quiet();
         }
         const int req_len = snprintf(s_http_req, sizeof(s_http_req), "GET %s HTTP/1.1\r\nHost: %.40s\r\n\r\n", path, host);
         snprintf(cmd, sizeof(cmd), "AT+CIPSEND=0,%d\r\n", req_len);
