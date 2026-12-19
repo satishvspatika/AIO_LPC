@@ -125,13 +125,13 @@ Each station's problems are sorted into two levels (`HS_CODES`, `HEALTH_RULES`, 
 - Not listed (Health card only): an error logged now and then, fewer than 24 records waiting at the check,
   one power-on, an ESP32 night battery of 3.5-3.7 V (normal for Li-ion).
 - SD card fault (19 Dec 2026, user): AIO9 ESP32 units: Health card only, as their records and updates use their own
-  flash and the card only keeps a copy. DWLR, and LPC from 7.03: Watch (an LPC unit needs the card for a CTRL
-  update and to keep more than about 5 days of unsent records). LPC before 7.03: Act now; they always report sd=1
+  flash and the card only keeps a copy. DWLR, and LPC from 7.03: Watch (an LPC unit needs the card to keep more
+  than about 3 days of unsent records, and before 7.07 for a CTRL update). LPC before 7.03: Act now; they always report sd=1
   and a dead card stops their check, so it mostly shows as no check-in.
 - LPC 7.03, unit with no SD card (15 Dec 2026): its check carries `m=f`. The office then offers the main-board
   build as the binary image (made from the uploaded .hex, from slot A's base), which the unit writes straight
   into its staging flash: `OTA FW <image bytes> <image file crc> <image crc>`; `/lpc/fw` serves pieces of it by
-  that crc. Progress is kept against the .hex size. CTRL files are not offered to it (they need the card).
+  that crc. Progress is kept against the .hex size. CTRL files are offered to it from 7.07 (as the .hex).
   An office server from before this change offers the .hex: the unit refuses it (too big for its flash) and logs
   that the office server needs updating. Upload the same .hex files as before: nothing else changes.
 

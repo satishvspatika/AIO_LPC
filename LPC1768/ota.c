@@ -34,7 +34,8 @@
  *     a page that differs from what comes (power cut while writing it, or another image) starts it again.
  * Sector 8 is used only when sector 7 is blank: the bootloader (0x2000, about 2 KB) never reaches it,
  * MIG erases sectors 2-8, so a unit where something else is there keeps the card-only behaviour.
- * A CTRL file still needs the card.
+ * 7.07: a CTRL file too (phase l): its .hex, about 60 KB of text, goes into slot B as it is and is checked and
+ * sent to the CTRL from there. The server offers it without a card from this version on.
  */
 #include "ota.h"
 #include "health.h"
@@ -170,7 +171,7 @@ static int fstate_newest(ota_frec_t *out)
 static bool fstate_load(ota_state_t *o)
 {
     ota_frec_t r;
-    if (!fstate_usable() || fstate_newest(&r) < 0 || !strchr("DIFdifL", (char)r.phase) || r.phase == 0) {
+    if (!fstate_usable() || fstate_newest(&r) < 0 || !strchr("DIFdifLl", (char)r.phase) || r.phase == 0) {
         return false;
     }
     o->file_crc = r.file_crc;
@@ -251,7 +252,7 @@ static void ota_read_state(ota_state_t *o, char *text, size_t text_size)
     /* LPC 7.03: the card's OTA.DAT while the card works (every version writes it), else the flash copy */
     if (storage_sd_is_ok() && storage_state_load(OTA_STATE_FILENAME, text, text_size) &&
         text_scan(text, "%8lx %8lx %lu %c %c %u t%2u", &file_crc, &image_crc, &size, &phase, &why, &n, &total) >= 4 &&
-        strchr("DIFdifL", phase) && phase != '\0') {
+        strchr("DIFdifLl", phase) && phase != '\0') {
         o->file_crc = file_crc;
         o->image_crc = image_crc;
         o->size = size;
@@ -420,7 +421,8 @@ static void ota_install_ctrl(void)
         ota_log("OTA", "OTA: CTRL install put off: raining");
         return;
     }
-    fw_result_t r = fw_ctrl_check(OTA_FILE_FILENAME, &s_info, ota_progress);
+    const char *file = (s_st.phase == 'l') ? FW_FILE_IN_SLOT_B : OTA_FILE_FILENAME;
+    fw_result_t r = fw_ctrl_check(file, &s_info, ota_progress);
     if (r == FW_OK && s_info.crc32 != s_st.image_crc) {
         r = FW_E_BAD_CRC;
     }
@@ -434,7 +436,7 @@ static void ota_install_ctrl(void)
         return;
     }
     if (r == FW_OK) {
-        r = fw_ctrl_send_image(OTA_FILE_FILENAME, &s_info, ota_progress);
+        r = fw_ctrl_send_image(file, &s_info, ota_progress);
         if (r == FW_OK) {
             s_st.phase = 'i';
             ota_save();
@@ -467,7 +469,7 @@ static void ota_install(void)
         ota_log("OTA", "File complete: installing after the next slot (too close to it now)");
         return;
     }
-    if (s_st.phase == 'd') {
+    if (s_st.phase == 'd' || s_st.phase == 'l') {
         ota_install_ctrl();
         return;
     }
@@ -1086,7 +1088,7 @@ void ota_slot_step(int slot)
         due = true;
     }
     const bool bench = (storage_file_size(OTA_NOW_FILENAME) >= 0);
-    if (!due && !strchr("DIdiL", s_st.phase) && !bench) {
+    if (!due && !strchr("DIdiLl", s_st.phase) && !bench) {
         return;
     }
     /* v6.9.62: the health report goes once a day, with the day check (12:30 + offset) and its retries
@@ -1119,7 +1121,7 @@ void ota_slot_step(int slot)
         due = true;     /* Tell the server now */
     }
     uint32_t ctrl_crc = fw_app_ctrl_crc();
-    if (ctrl_crc == 0 && (due || bench || s_st.phase == 'd' || s_st.phase == 'i')) {
+    if (ctrl_crc == 0 && (due || bench || s_st.phase == 'd' || s_st.phase == 'l' || s_st.phase == 'i')) {
         /* Not asked yet this boot (a late wake has no hold before +62 s to ask in): asked now, at most
          * 7.5 s if the CTRL is silent. Firmware on trial is confirmed by fw_app.c, not here. */
         static fw_ctrl_state_t s_cs;
@@ -1174,7 +1176,7 @@ void ota_slot_step(int slot)
     const bool to_flash = !card && fstate_usable();
     snprintf(s_path, sizeof(s_path), "/lpc/check?id=%.12s&p=%d&cc=%08lX&v=%s&c=%08lX&s=%c&t=%08lX&w=%s%s", stn_id, (int)UNIT_CFG,
              (unsigned long)ctrl_crc, FIRMWARE_VERSION, (unsigned long)running,
-             strchr("DdL", s_st.phase) && s_st.phase ? '1' : failed ? '3' : '0', (unsigned long)(failed ? s_st.image_crc : 0UL),
+             strchr("DdLl", s_st.phase) && s_st.phase ? '1' : failed ? '3' : '0', (unsigned long)(failed ? s_st.image_crc : 0UL),
              wait, to_flash ? "&m=f" : "");
     if (failed && s_st.why != '-') {    /* v6.9.64: why it was given up */
         const size_t used = strlen(s_path);
@@ -1217,19 +1219,19 @@ void ota_slot_step(int slot)
     office_reached(s_text, sizeof(s_text));
     /* v6.9.63: "OTA CTRL" offers a CTRL file, in the same form as "OTA FW" */
     const bool ctrl = (strncmp(answer, "OTA CTRL ", 9) == 0);
-    const char want = ctrl ? 'd' : to_flash ? 'L' : 'D';
+    const char want = ctrl ? (to_flash ? 'l' : 'd') : to_flash ? 'L' : 'D';
     if (text_scan(answer + (ctrl ? 9 : 7), "%lu %8lx %8lx", &size, &file_crc, &image_crc) != 3 ||
         (!ctrl && strncmp(answer, "OTA FW ", 7) != 0)) {
         ota_log("OTA", "OTA: nothing new");
-        if (s_st.phase == 'D' || s_st.phase == 'd' || s_st.phase == 'L') {
+        if (strchr("DdLl", s_st.phase) && s_st.phase) {
             ota_forget_file('-');
         }
     } else if (size < 1000UL || size > OTA_MAX_FILE || image_crc == (ctrl ? ctrl_crc : running) || (ctrl && ctrl_crc == 0)) {
         ota_log("OTA", "OTA: offer ignored (size, or the image already running)");
     } else if ((s_st.phase == 'F' || s_st.phase == 'f') && s_st.image_crc == image_crc) {
         ota_log("OTA", "OTA: the offered firmware failed here before: not taken");
-    } else if (!card && (ctrl || !to_flash)) {
-        ota_log("OTA", ctrl ? "OTA: CTRL file needs the SD card: not taken" : "OTA: no SD card and no free flash: not taken");
+    } else if (!card && !to_flash) {
+        ota_log("OTA", "OTA: no SD card and no free flash: not taken");
     } else if (to_flash && size > FW_SLOT_SIZE) {
         /* An office server from before LPC 7.03 offers the card's .hex whatever the unit asks */
         ota_log("OTA", "OTA: no SD card, and the server offered a card file: update the office server");
@@ -1243,7 +1245,7 @@ void ota_slot_step(int slot)
             if (card) {
                 storage_state_delete(OTA_FILE_FILENAME);
             }
-            if (want == 'L' && !slot_b_erase()) {
+            if (to_flash && !slot_b_erase()) {
                 /* Slot B holds the old image: erased before anything is written (state saved only after) */
                 ota_log("ERROR", "OTA: flash would not erase: tried at the next check");
                 goto done;
@@ -1257,7 +1259,7 @@ void ota_slot_step(int slot)
             s_st.total = 0;
             ota_save();
         }
-        if (want == 'L') {
+        if (to_flash) {
             ota_download_flash(stn_id);
         } else {
             ota_download(stn_id);

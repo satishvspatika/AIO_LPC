@@ -5,6 +5,7 @@ F="-std=gnu11 -g -O1 -fsanitize=address,undefined -I.. -I../.."
 cc $F -o $O/bt1768 boot_test.c ../boot_core.c ../fw_journal.c && $O/bt1768 | tail -1
 cc $F -DFW_TARGET_LPC845 -o $O/bt845 boot_test.c ../boot_core.c ../fw_journal.c && $O/bt845 | tail -1
 cc $F -DFW_TARGET_LPC845 -I../../../LPC845/boot -o $O/ctrl ctrl_test.c ../../fw_update.c ../../fw_ctrl.c ../../../LPC845/boot/fw845_recv.c ../boot_core.c ../fw_journal.c && $O/ctrl ../../../LPC845/ctrl.hex | tail -1
+cc $F -o $O/csb ctrl_slot_b_test.c ../../fw_update.c ../fw_journal.c && $O/csb ../../../LPC845/ctrl.hex | tail -1
 cc $F -o $O/ut update_test.c ../../fw_update.c ../boot_core.c ../fw_journal.c
 $O/ut $R/LPC1768/Debug/fw_bihar.hex 1 | tail -1
 # The KSNDMC builds live outside the repo: name them with KSN_TRG_HEX / KSN_TWS_HEX

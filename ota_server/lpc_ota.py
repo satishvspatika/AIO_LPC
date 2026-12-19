@@ -9,7 +9,7 @@ Units (port 80, through nginx, paths under /lpc/):
   GET /lpc/fw?id=&c=<file crc>&o=<offset>&n=<bytes>
   LPC 7.03: a check with m=f (the unit's SD card is not working) is offered a main-board build as the binary
   image the unit writes straight into flash ("OTA FW <image bytes> <image file crc> <image crc>"), made from
-  the uploaded .hex; its pieces are asked for by that file crc. CTRL files are not offered then (they need the card).
+  the uploaded .hex; its pieces are asked for by that file crc. CTRL files are offered then from 7.07 (as the .hex).
                                       -> "@<crc32 of the piece>\n" + the piece of the .hex file
 Office (port 5002, login): tabs Stations (send an update, see each station's state), Firmware files
 (upload), History, Password (change the admin password; kept hashed in the database, ota.env is the fallback).
@@ -744,8 +744,8 @@ ESP_BATTERY_RULES = [
 DWLR_SD_RULE = ("sd", lambda v: v == "0", "wait", lambda v: "SD card fault",
                 "Records and updates do not need it on this unit; only the copy on the card stops. Re-seat or replace the card at the next visit.")
 LPC_SD_RULE = ("sd", lambda v: v == "0", "wait", lambda v: "SD card fault",
-               "Records are still kept in the unit's flash and sent, and the main firmware still updates. A CTRL update needs the "
-               "card, and without it only about 5 days of unsent records are kept. Re-seat or replace the card at the next visit.")
+               "Records are still kept in the unit's flash and sent, and the main firmware still updates. Without it only "
+               "about 3 days of unsent records are kept, and before 7.07 the CTRL can't be updated. Re-seat or replace the card at the next visit.")
 LPC_CARDLESS = (7, 3)
 ESP_HEALTH_RULES = [r for r in HEALTH_RULES if r[0] not in ("bv", "bmin", "bn", "sd")] + ESP_BATTERY_RULES
 DWLR_HEALTH_RULES = ESP_HEALTH_RULES + [DWLR_SD_RULE]
@@ -958,6 +958,9 @@ def unit_check(q, ip):
     return reply
 
 
+CTRL_CARDLESS = (7, 7)     # LPC 7.07: takes a CTRL file with no card (the same .hex, kept in its staging slot)
+
+
 def ctrl_check(con, st, stn, cc, status, tried, no_card=False):
     """v6.9.63: the CTRL file this station should get, as the reply, or None. Only once no main-board
     update is waiting, and only to a unit that says what its CTRL runs (v6.9.63 on)."""
@@ -978,8 +981,8 @@ def ctrl_check(con, st, stn, cc, status, tried, no_card=False):
         result = "FAILED: the CTRL went back to its old firmware. Upload a new CTRL file to try again"
     elif not re.fullmatch(r"[0-9A-F]{8}", cc) or cc == "00000000":
         result = "waiting: the unit needs main firmware v6.9.63 or later first"
-    elif no_card:
-        result = "waiting: the unit's SD card is not working (a CTRL file needs it)"
+    elif no_card and not ((v := version_parts(st["version"])) and v[0] == "" and v[1] >= CTRL_CARDLESS):
+        result = "waiting: the unit's SD card is not working (before 7.07 a CTRL file needs it)"
     else:
         reply = f"OTA CTRL {b['size']} {b['file_crc']} {b['image_crc']}\n"
         offered = b["image_crc"]

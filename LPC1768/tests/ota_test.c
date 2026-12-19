@@ -58,6 +58,7 @@ uint32_t fw_app_running_crc(void) { return s_running; }
 static uint32_t s_ctrl_crc = 0x33333333UL;
 static bool s_ctrl_answers = true, s_ctrl_trial = false;
 static fw_result_t s_ctrl_send_result = FW_OK;
+static bool s_ctrl_from_slot_b = false;
 static int s_ctrl_sent = 0, s_ctrl_restarts = 0, s_ctrl_checked = 0;
 static bool s_app_knows_ctrl = true;   /* False: not asked during the hold (a late wake) */
 uint32_t fw_app_ctrl_crc(void) { return s_app_knows_ctrl ? s_ctrl_crc : 0; }
@@ -69,7 +70,7 @@ bool fw_ctrl_query(fw_ctrl_state_t *out)
 }
 fw_result_t fw_ctrl_send_image(const char *name, const fw_file_info_t *checked, fw_progress_fn progress)
 {
-    (void)name; (void)checked; progress("SEND", 10);
+    (void)checked; progress("SEND", 10); s_ctrl_from_slot_b = (name == FW_FILE_IN_SLOT_B);
     s_ctrl_sent++; s_tick += 70000;
     return s_ctrl_send_result;
 }
@@ -295,6 +296,10 @@ const char *fw_update_error_text(fw_result_t r) { (void)r; return "TEST ERROR"; 
 fw_result_t fw_ctrl_check(const char *name, fw_file_info_t *info, fw_progress_fn progress)
 {
     s_ctrl_checked++;
+    if (name == FW_FILE_IN_SLOT_B) {
+        info->crc32 = s_fw_image_crc ^ s_check_crc_xor; info->length = 1; snprintf(info->version, sizeof(info->version), "v9.9.9");
+        return memcmp(&s_flash[FW_SLOT_B_BASE], s_fw, s_fw_size) ? FW_E_BAD_LINE : FW_OK;
+    }
     return fw_update_check(name, 0, info, progress);    /* Same pretend file check */
 }
 
@@ -871,9 +876,29 @@ int main(void)
     new_firmware(340936, 1); fresh(); s_sd_ok = false; s_server = SRV_OFFER;
     CHECK(!step(DAILY)); CHECK(s_piece_calls == 0 && strstr(s_log, "update the office server") && s_slot_b_erases == 0);
     new_binary(111000, 7);
-    /* A CTRL file needs the card */
-    fresh(); s_sd_ok = false; s_server = SRV_CTRL;
-    CHECK(!step(DAILY)); CHECK(s_piece_calls == 0 && strstr(s_log, "CTRL file needs the SD card"));
+    /* 7.07: a CTRL file with no card: its text into slot B, checked and sent to the CTRL from there */
+    new_firmware(61000, 9); fresh(); s_sd_ok = false; s_server = SRV_CTRL;
+    CHECK(step(DAILY)); CHECK(s_ctrl_sent == 1 && s_ctrl_from_slot_b && s_ctrl_restarts == 1 && fphase() == 'i' && s_pendings == 0 && s_staged == 0);
+    CHECK(!memcmp(&s_flash[FW_SLOT_B_BASE], s_fw, s_fw_size) && s_slot_b_erases == 1);
+    s_ctrl_crc = s_fw_image_crc; s_server = SRV_NONE; s_tick += 900000; set_clock(16, 10);
+    CHECK(!step(DAILY + 1)); CHECK(fphase() == '-' && strstr(s_log, "new CTRL firmware is running"));
+    /* ... stopped part-way: goes on there, and the office is told it is downloading */
+    fresh(); s_sd_ok = false; s_server = SRV_CTRL; s_piece_ms = 20000; CHECK(!step(DAILY)); CHECK(fphase() == 'l' && s_ctrl_sent == 0);
+    had = first_blank_page(); CHECK(had > 0 && had < s_fw_size);
+    s_tick += 400000; set_clock(16, 10); s_piece_ms = 300; s_lowest_offset = 0xFFFFFFFFUL;
+    CHECK(step(DAILY + 1)); CHECK(strstr(s_last_check, "&s=1&") && s_lowest_offset == had - had % 1024 && s_ctrl_sent == 1 && s_slot_b_erases == 1);
+    /* ... raining: waits, whole, and goes at the next slot */
+    fresh(); s_sd_ok = false; s_server = SRV_CTRL; s_rain_live = 0.5f; CHECK(!step(DAILY)); CHECK(fphase() == 'l' && s_ctrl_sent == 0);
+    s_rain_live = 0.0f; s_tick += 900000; set_clock(16, 10); CHECK(step(DAILY + 1)); CHECK(s_ctrl_sent == 1 && s_slot_b_erases == 1);
+    /* ... the CTRL went back to its old firmware: not taken again */
+    s_server = SRV_CTRL; s_tick += 900000; set_clock(31, 10); CHECK(!step(DAILY + 2)); CHECK(fphase() == 'f' && s_ctrl_sent == 1);
+    /* ... the link fails: dropped, fetched again at a later check */
+    fresh(); s_sd_ok = false; s_server = SRV_CTRL; s_ctrl_send_result = FW_E_LINK; CHECK(!step(DAILY)); CHECK(fphase() == '-' && s_ctrl_restarts == 0);
+    /* ... a main-board image part-way in slot B: erased for it */
+    new_binary(111000, 7); fresh(); s_sd_ok = false; s_server = SRV_OFFER; s_piece_ms = 9000; CHECK(!step(DAILY)); CHECK(fphase() == 'L');
+    new_firmware(61000, 9); s_server = SRV_CTRL; s_tick += 400000; set_clock(16, 10); s_piece_ms = 300;
+    CHECK(step(DAILY + 1)); CHECK(s_ctrl_sent == 1 && s_slot_b_erases == 2 && fphase() == 'i');
+    new_binary(111000, 7);
     /* Sector 3 not blank (something else is there): checks in without m=f, takes nothing, sector 8 untouched */
     fresh(); s_sd_ok = false; s_flash[0x3100] = 0x12; s_server = SRV_OFFER;
     CHECK(!step(DAILY));

@@ -561,7 +561,7 @@ records from flash) and the download needed the card, so such units could not be
   (the bootloader uses 1.8 KB of 2-8); otherwise the unit with no card checks in but takes no update.
 - Without the card, a missed check is not retried the same day (the retry note `OTA_RETRY` is on the card):
   the next check slot asks. MENU SEND STATUS counts the flash queue (`q=`) as the slot check does.
-- Not without the card: CTRL files (they stay on the card while sent). An office server from before 7.03 answers
+- CTRL files: from 7.07 with no card too. The .hex text (about 60 KB) goes into slot B as it is (phase `l`), and is checked and sent to the CTRL from there (`FW_FILE_IN_SLOT_B`, fw_update.c). Before 7.07 not without the card. An office server from before 7.03 answers
   `m=f` with the .hex (too big for slot B): not taken, logged.
 
 ### 7.7 Health report (v6.9.60, `health.c`; office side in `ota_server/lpc_ota.py`)
@@ -680,7 +680,8 @@ SD card files:
 Flash record log: each page holds the SD record and the HTTP payload (up to 167 characters; Bihar's is about 140).
 Outage start and end are marked, so after a card failure the unit can work out which records never reached the
 server and queue them again. When a card comes back, flash copies across what it missed, up to 96 records a slot.
-With no card and no network, the oldest records are overwritten after about 6.5 days.
+With no card and no network, the oldest records are overwritten after about 3 days (2.7 to 3.3: each record not sent takes
+two pages, the record and its queue mark). With deliveries about 1.5 to 6.5 days are held.
 
 ---
 

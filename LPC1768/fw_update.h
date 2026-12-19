@@ -53,6 +53,9 @@ fw_result_t fw_ctrl_check(const char *name, fw_file_info_t *info, fw_progress_fn
 typedef bool (*fw_chunk_fn)(uint32_t offset, const uint8_t *data, uint32_t len);
 fw_result_t fw_ctrl_stream(const char *name, const fw_file_info_t *checked, fw_chunk_fn sink, uint32_t chunk_bytes, fw_progress_fn progress);
 
+/* 7.07: as the name: the file's text is in the staging slot, up to the first erased byte (OTA with no card) */
+#define FW_FILE_IN_SLOT_B   NULL
+
 /* File access, supplied by the application or the tests. Read returns bytes read, or -1. */
 bool fw_file_open(const char *name, uint32_t *out_size);
 int fw_file_read(void *buf, uint32_t len);

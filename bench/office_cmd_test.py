@@ -44,6 +44,14 @@ def post(to, **f):
     return urllib.parse.unquote_plus(web.open(U + to, urllib.parse.urlencode(f).encode()).geturl())
 
 
+def upload(name, data):
+    csrf = re.search(r"name='csrf' value='([0-9a-f]*)'", get("/?tab=commands")).group(1)
+    b = "----aio"
+    body = (f"--{b}\r\nContent-Disposition: form-data; name=\"csrf\"\r\n\r\n{csrf}\r\n--{b}\r\nContent-Disposition: form-data; "
+            f"name=\"file\"; filename=\"{name}\"\r\nContent-Type: application/octet-stream\r\n\r\n").encode() + data + f"\r\n--{b}--\r\n".encode()
+    web.open(urllib.request.Request(U + "/upload", body, {"Content-Type": f"multipart/form-data; boundary={b}"})).read()
+
+
 def db(sql, *a):
     con = sqlite3.connect(f"{D}/ota.db", timeout=5)
     try:
@@ -137,6 +145,16 @@ try:
         got = re.findall(r"js-dot ([a-z]+)' title='[^']*SD card fault", row.group(0)) if row else "no row"
         want(f"SD fault, type {p} {v or 'no version'}: {cls or 'not listed'}", got == ([cls] if cls else []), (got, row and row.group(0)[:600]))
         card = get("/s?k=" + urllib.parse.quote(k)); want("... on its Health card", "<span>Status</span><span><span class='badt'>SD card fault" in card)
+    # 19 Dec 2026: a CTRL file for a unit with no card: offered from 7.07, not before
+    with open(os.path.join(ROOT, "LPC845", "ctrl.hex"), "rb") as f: ctrl = f.read()
+    for sid, v, yes in (("002511", "7.06", False), ("002512", "7.07", True), ("002513", "7.06", "card")):
+        ask = f"/lpc/check?id={sid}&p=0&v={v}&c=AAAA1111&s=0&t=00000000&cc=12345678&w=0" + ("" if yes == "card" else "&m=f")
+        get(ask); k = db(f"SELECT key FROM stations WHERE shown_id='{sid}'")[0][0]
+        if not db("SELECT 1 FROM builds WHERE profile=9"): upload("ctrl.hex", ctrl)
+        bid, crc, img = db("SELECT id, file_crc, image_crc FROM builds WHERE profile=9")[0]
+        post("/station/ctrl", key=k, target=str(bid), back="/")
+        want(f"CTRL file, {v}, {'card' if yes == 'card' else 'no card'}", (get(ask) == f"OTA CTRL {len(ctrl)} {crc} {img}\n") == bool(yes), get(ask))
+        if yes: want("... its pieces", get(f"/lpc/fw?id={sid}&c={crc}&o=0&n=1024").split("\n", 1)[1][:200] == ctrl[:1024].decode()[:200])
     # A new signing key: the server first, with the old one kept; the units one by one
     srv.terminate(); srv.wait(); srv = serve(LPCOTA_CMD_KEY=NEW, LPCOTA_CMD_KEY_OLD=OLD)
     want("the page says who has the old one", "Still on the old one: 001922" in get("/?tab=commands"), re.findall("Still on.{60}", get("/?tab=commands")))

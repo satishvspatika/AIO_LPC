@@ -186,7 +186,13 @@ static fw_result_t hex_line(hex_state_t *h, image_state_t *s, const char *line, 
 static fw_result_t read_file(const char *name, image_state_t *s, const char *stage, fw_progress_fn progress)
 {
     uint32_t size = 0;
-    if (!fw_file_open(name, &size)) {
+    const uint8_t *slot = NULL;     /* 7.07: FW_FILE_IN_SLOT_B */
+    if (name == FW_FILE_IN_SLOT_B) {
+        slot = fw_hal_ptr(FW_SLOT_B_BASE);
+        while (size < FW_SLOT_SIZE && slot[size] != 0xFF) {
+            size++;
+        }
+    } else if (!fw_file_open(name, &size)) {
         return FW_E_NOT_FOUND;
     }
 
@@ -199,7 +205,13 @@ static fw_result_t read_file(const char *name, image_state_t *s, const char *sta
     fw_result_t result = FW_OK;
 
     for (;;) {
-        int got = fw_file_read(chunk, sizeof(chunk));
+        int got;
+        if (slot) {
+            got = (int)((size - done < sizeof(chunk)) ? (size - done) : sizeof(chunk));
+            memcpy(chunk, slot + done, (size_t)got);
+        } else {
+            got = fw_file_read(chunk, sizeof(chunk));
+        }
         if (got < 0) {
             result = FW_E_READ;
             break;
@@ -233,7 +245,9 @@ static fw_result_t read_file(const char *name, image_state_t *s, const char *sta
     if (result == FW_OK && line_len > 0) {
         result = line_too_long ? FW_E_BAD_LINE : hex_line(&h, s, line, line_len);
     }
-    fw_file_close();
+    if (!slot) {
+        fw_file_close();
+    }
 
     if (result == FW_OK && !h.ended) {
         result = FW_E_NO_END;
