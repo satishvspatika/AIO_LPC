@@ -25,6 +25,16 @@ int main(void)
     CHECK(!flash_log_has_slot((int32_t)flash_log_newest_seq()));    /* An outage mark is not a record */
     flash_log_init();
     CHECK(made_again(1005));                        /* After a power-off too */
+    /* No card, an install restarts the unit at the slot's end: marked sent, it is not sent again (001961, 19 Dec 2026) */
+    CHECK(flash_log_append(1013, "r", "p") != 0);
+    const uint32_t seq = flash_log_newest_seq();
+    CHECK(!flash_log_slot_marked_sent(1013));       /* Cut off mid-send, or not delivered: the re-run sends it */
+    CHECK(flash_log_mark_sent(seq));
+    CHECK(flash_log_slot_marked_sent(1013)); CHECK(!flash_log_slot_marked_sent(1014)); CHECK(!flash_log_slot_marked_sent(1012));
+    flash_log_init();
+    CHECK(flash_log_slot_marked_sent(1013)); CHECK(flash_log_pending_count() == 0);
+    CHECK(flash_log_append(1014, "r", "p") != 0);
+    CHECK(!flash_log_slot_marked_sent(1014)); CHECK(!flash_log_slot_marked_sent(1013));
     for (int32_t s = 2000; s < 2000 + 700; s++) CHECK(flash_log_append(s, "r", "p") != 0);
     CHECK(!made_again(1005));                       /* Overwritten by now */
     flash_log_erase_all();

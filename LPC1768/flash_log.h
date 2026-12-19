@@ -43,6 +43,8 @@ uint32_t flash_log_record_count(void);
 /* Records to send again when the SD card can't hold them in its backlog */
 bool flash_log_mark_pending(uint32_t record_seq);
 bool flash_log_mark_sent(uint32_t record_seq);
+/* 7.07: the newest record is this slot's and is marked sent (noted before an install restarts the unit) */
+bool flash_log_slot_marked_sent(int32_t slot_id);
 bool flash_log_next_pending(uint32_t *out_seq, char *out_payload, size_t size);
 uint32_t flash_log_pending_count(void);
 

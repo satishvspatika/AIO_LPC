@@ -773,10 +773,13 @@ static void ota_download(const char *stn_id)
     s_install_ready = true;     /* Done by ota_install_step, once the slot has been recorded */
 }
 
-void ota_install_step(void)
+void ota_install_step(uint32_t delivered_seq)
 {
     if (s_install_ready) {
         s_install_ready = false;
+        if (delivered_seq != 0) {
+            flash_log_mark_sent(delivered_seq);     /* 7.07: no card says so after the restart: see slot_finished */
+        }
         ota_install();
     }
 }

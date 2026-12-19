@@ -246,6 +246,8 @@ bool fw_update_slot_b_info(fw_file_info_t *info)
 }
 static uint32_t s_flash_pending = 0;
 uint32_t flash_log_pending_count(void) { return s_flash_pending; }
+static uint32_t s_marked_sent; static int s_marks;      /* The slot noted as sent before an install restarts the unit */
+bool flash_log_mark_sent(uint32_t seq) { s_marked_sent = seq; s_marks++; return true; }
 /* The state in flash, read as the firmware does: the newest good record's phase, or '?' */
 static char fphase(void)
 {
@@ -418,12 +420,14 @@ static bool step(int slot)      /* true if the unit restarted to install */
 {
     s_log[0] = 0;
     const int s_resets_before = s_resets, s_checked_before = s_checked;
-    if (setjmp(s_reset)) { s_open = -1; return true; }
+    if (setjmp(s_reset)) { s_open = -1; CHECK(s_marked_sent == 77); s_marked_sent = 0; return true; }
     ota_slot_step(slot);
     CHECK(s_open < 0);
     CHECK(s_resets == s_resets_before && s_checked == s_checked_before);   /* Never from inside the slot */
     s_tick += 2000;         /* The slot's bookkeeping */
-    ota_install_step();
+    const int marks_before = s_marks;
+    ota_install_step(77);
+    CHECK(s_marks <= marks_before + 1); /* One at most: an install can be refused, the record was delivered all the same */
     return false;
 }
 static void fresh(void)

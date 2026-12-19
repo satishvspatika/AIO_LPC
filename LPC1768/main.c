@@ -1223,12 +1223,16 @@ uint32_t clock_set_by_hand(const char *ts14, bool restart_rain)
     return seq;
 }
 
-/* The card says this very slot already finished (LASTSLOT.DAT is written at the end of a slot, before
- * an OTA install restarts the unit). Only the card's word counts: a record in flash from a run cut off
+/* This very slot already finished: the card says so (LASTSLOT.DAT is written at the end of a slot, before
+ * an OTA install restarts the unit), or with no card the sent mark made just before that restart (7.07;
+ * 001961, 19 Dec 2026: 17:00 sent twice). A record in flash alone says nothing: one from a run cut off
  * mid-send must still go out, and that re-run is what sends it. */
-static bool slot_finished_on_card(int32_t slot_id)
+static bool slot_finished(int32_t slot_id)
 {
     char line[16];
+    if (flash_log_slot_marked_sent(slot_id)) {
+        return true;
+    }
     return storage_state_load(LAST_SLOT_FILENAME, line, sizeof(line)) && strlen(line) >= 10 &&
            (int32_t)atol(line) == slot_id;
 }
@@ -1884,7 +1888,7 @@ static void run_slot(telemetry_data_t *telem, int min, int sec, int32_t slot_id)
     /* v6.9.59: restarted inside a slot that had already finished (an OTA install restarts the unit at
      * the slot's end, and the scheduler then found the slot due again): its record is not sent twice
      * (1922, 17 Nov: 13:30 and 15:15 records each sent twice) */
-    if (slot_finished_on_card(slot_id)) {
+    if (slot_finished(slot_id)) {
         snprintf(s_slot_line, sizeof(s_slot_line), "Slot %ld finished before restart: not resent", (long)slot_id);
         storage_log_debug("SLOT", s_slot_line);
         ui_set_slot_busy(false);
@@ -2025,7 +2029,7 @@ static void run_slot(telemetry_data_t *telem, int min, int sec, int32_t slot_id)
     LPC_RTC->GPREG4 = 0;    /* A slot finished: any run of fault restarts is over */
     do_requested_erase();   /* Before the power-off below */
 #if ENABLE_OTA
-    ota_install_step();     /* Restarts the unit if a downloaded firmware file is ready */
+    ota_install_step(result == SLOT_SENT ? s_last_record_seq : 0);     /* Restarts the unit if a downloaded firmware file is ready */
 #endif
 
     ui_set_slot_busy(false);

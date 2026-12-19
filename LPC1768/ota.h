@@ -2,6 +2,7 @@
  * See ota.c. */
 #ifndef OTA_H
 #define OTA_H
+#include <stdint.h>
 #include <stdbool.h>
 
 /* After a slot whose record was delivered, with the modem still held and on the network. slot is the
@@ -13,7 +14,7 @@ void ota_slot_step(int slot);
 /* Once the slot is recorded as done (SLOTS.CSV, LASTSLOT.DAT) and before the unit may sleep: installs
  * a file that ota_slot_step found whole. Does not return if it installs (the unit restarts); a restart
  * any earlier would have the slot taken for unfinished and sent again. */
-void ota_install_step(void);
+void ota_install_step(uint32_t delivered_seq);
 
 /* After a slot whose record was not delivered: if it was the unit's check slot, the check (and its
  * health report) is asked at the next delivered slot that day instead */

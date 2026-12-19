@@ -598,6 +598,12 @@ bool flash_log_mark_sent(uint32_t record_seq)
     return write_page(TYPE_SENT, (int32_t)record_seq, NULL, NULL) != 0;
 }
 
+bool flash_log_slot_marked_sent(int32_t slot_id)
+{
+    const flash_log_page_t *newest = flash_log_newest_record();
+    return newest && newest->slot_id == slot_id && marked_sent(newest->seq);
+}
+
 /* Finds the oldest pending record still held and not yet sent */
 /* Build 19: each pending mark looks through the whole log twice (sent mark, its record), and every
  * page looked at had its check sum worked out first: with 72 old pending marks in the log (1922,
