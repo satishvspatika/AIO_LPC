@@ -121,9 +121,11 @@ bool storage_sd_is_ok(void) { return s_sd_ok; }
 uint32_t storage_backlog_get_pending_count(void) { return s_backlog; }
 void storage_log_flush(void) {}
 static char s_log[8192];
+static int s_held_now(void);
 void storage_log_debug(const char *tag, const char *msg)
 {
     size_t n = strlen(s_log);
+    CHECK(s_held_now() == 0);       /* The log takes a lock: never with the other tasks held off */
     snprintf(s_log + n, sizeof(s_log) - n, "[%s] %s\n", tag, msg);
     if (getenv("OFFICE_URL")) printf("[%s] %s\n", tag, msg);
 }
@@ -227,8 +229,12 @@ bool fw_hal_program_page(uint32_t addr, const void *src, uint32_t len)
     memset(page, 0xFF, sizeof(page)); memcpy(page, src, len);
     return fw_hal_program(addr, page, sizeof(page));
 }
+static int s_held = 0;
+bool fw_flash_hold(void) { s_held++; return true; }
+void fw_flash_release(bool held) { CHECK(held && s_held == 1); s_held--; }
 static uint32_t s_img_profile = UNIT_CFG;
 static uint8_t s_fw_bin[131072];
+static int s_held_now(void) { return s_held; }
 static uint32_t s_bin_size;
 bool fw_update_slot_b_info(fw_file_info_t *info)
 {
@@ -1004,6 +1010,17 @@ int main(void)
     fresh(); SET_ADDRESS(); s_set_dead = true;
     for (int k = 0; k < 5; k++) { set_clock(1, 10); ota_hourly_step(2, true); CHECK(s_asked_set == (k < 4)); }
     CHECK(file_find(OTA_SERVER_FILENAME) < 0);
+    /* 7.07: with no card the 4 slots after a SEND STATUS ask too (kept in flash), then hourly again; what the OTA keeps
+     * there is untouched, and each write is one page */
+    fresh(); s_sd_ok = false; CHECK(ota_keypad_status(&tel, -70, 2, "BSNL")); s_hour_calls = 0;
+    for (int k = 3; k < 9; k++) { set_clock(1, 10); ota_hourly_step(k % 4 == 2 ? 3 : k, true); }
+    CHECK(s_hour_calls == 4); { const int w = s_programs; set_clock(1, 10); ota_hourly_step(2, true); CHECK(s_hour_calls == 5 && s_programs == w); }
+    fresh(); s_sd_ok = false; s_server = SRV_OFFER; s_piece_ms = 9000; CHECK(!step(DAILY)); CHECK(fphase() == 'L');
+    s_server = SRV_NONE; CHECK(ota_keypad_status(&tel, -70, 2, "BSNL") && strstr(s_last_check, "&s=1&") && fphase() == 'L');
+    s_hour_calls = 0; set_clock(1, 10); ota_hourly_step(3, true); CHECK(s_hour_calls == 1 && fphase() == 'L'); s_piece_ms = 300;
+    /* ... a record from 7.06 (no such field) reads as none */
+    fresh(); s_sd_ok = false; CHECK(ota_keypad_status(&tel, -70, 2, "BSNL")); memset(&s_flash[0x8000 + 28], 0xFF, 256 - 28);
+    s_hour_calls = 0; set_clock(1, 10); ota_hourly_step(3, true); CHECK(s_hour_calls == 0);
     /* With no card it asks all the same (the count is not kept) */
     fresh(); s_sd_ok = false; s_flash_pending = 7; s_hour_calls = 0; ota_hourly_step(2, true);
     CHECK(s_hour_calls == 1 && strstr(s_last_hour, "20261118,21,7"));

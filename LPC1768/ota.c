@@ -111,6 +111,9 @@ typedef struct {
     uint8_t n;
     uint8_t total;          /* 7.07; 0 in records from before */
     uint32_t crc;           /* Over the fields before it */
+    /* 7.07, outside the crc so that an older version still reads the record: OTAHOUR.DAT's slots, for a unit with
+     * no card, and the same inverted. 0xFF 0xFF in records from before */
+    uint8_t follow, follow_inv;
 } ota_frec_t;
 
 /* CRC-32 as zlib's, a bit at a time (no table: a piece is 1 KB) */
@@ -184,18 +187,37 @@ static bool fstate_load(ota_state_t *o)
     return true;
 }
 
-/* Written only when it changes: each write is a page of a 4 KB sector, erased every 16 writes */
-static void fstate_save(const ota_state_t *o)
+static unsigned frec_follow(const ota_frec_t *r)
 {
-    if (!fstate_usable()) {
-        return;
-    }
+    return (r->follow <= 9U && r->follow_inv == (uint8_t)~r->follow) ? r->follow : 0U;
+}
+
+/* Returns what went wrong, to be logged by the caller: the log takes a lock, and the other tasks are held off here */
+static const char *fstate_write_held(const ota_state_t *o, int follow)
+{
     ota_frec_t now;
-    int at = fstate_newest(&now);
+    const int at = fstate_newest(&now);
+    ota_state_t same;
+    if (!o) {
+        memset(&same, 0, sizeof(same));
+        same.phase = same.why = '-';
+        if (at >= 0) {
+            same.file_crc = now.file_crc;
+            same.image_crc = now.image_crc;
+            same.size = now.size;
+            same.phase = (char)now.phase;
+            same.why = (char)now.why;
+            same.n = now.n;
+            same.total = now.total;
+        }
+        o = &same;
+    }
+    const unsigned had = (at >= 0) ? frec_follow(&now) : 0U;
+    const unsigned slots = (follow < 0) ? had : (unsigned)follow;
     if (at >= 0 && now.file_crc == o->file_crc && now.image_crc == o->image_crc && now.size == o->size &&
         now.phase == (uint8_t)o->phase && now.why == (uint8_t)o->why && now.n == (uint8_t)(o->n % 100U) &&
-        now.total == (uint8_t)(o->total % 100U)) {
-        return;
+        now.total == (uint8_t)(o->total % 100U) && slots == had) {
+        return NULL;
     }
     ota_frec_t r;
     memset(&r, 0, sizeof(r));
@@ -209,6 +231,8 @@ static void fstate_save(const ota_state_t *o)
     r.n = (uint8_t)(o->n % 100U);
     r.total = (uint8_t)(o->total % 100U);
     r.crc = ota_crc32((const uint8_t *)&r, offsetof(ota_frec_t, crc));
+    r.follow = (uint8_t)slots;
+    r.follow_inv = (uint8_t)~r.follow;
     uint32_t page = (at >= 0) ? ((uint32_t)at + 1U) : 0U;
     while (page < OTA_FSTATE_PAGES && !flash_blank(OTA_FSTATE_BASE + page * OTA_FSTATE_PAGE, OTA_FSTATE_PAGE)) {
         page++;     /* A torn write left this one: skip it */
@@ -216,15 +240,36 @@ static void fstate_save(const ota_state_t *o)
     if (page >= OTA_FSTATE_PAGES) {
         /* Full: the newest is rewritten at the start after the erase (a power cut in between loses it) */
         if (!fw_hal_erase(OTA_FSTATE_SECTOR)) {
-            ota_log("ERROR", "OTA: flash state sector would not erase");
-            return;
+            return "OTA: flash state sector would not erase";
         }
         page = 0;
     }
     const uint32_t addr = OTA_FSTATE_BASE + page * OTA_FSTATE_PAGE;
     if (!fw_hal_program_page(addr, &r, sizeof(r)) || memcmp(fw_hal_ptr(addr), &r, sizeof(r)) != 0) {
-        ota_log("ERROR", "OTA: flash state write failed");
+        return "OTA: flash state write failed";
     }
+    return NULL;
+}
+
+/* Written only when it changes: each write is a page of a 4 KB sector, erased every 16 writes.
+ * o NULL: the state as it is; follow < 0: the slots as they are. Held from the search to the write: SEND STATUS
+ * writes from the keypad's job, the slot from the main task */
+static void fstate_write(const ota_state_t *o, int follow)
+{
+    if (!fstate_usable()) {
+        return;
+    }
+    const bool held = fw_flash_hold();
+    const char *const wrong = fstate_write_held(o, follow);
+    fw_flash_release(held);
+    if (wrong) {
+        ota_log("ERROR", wrong);
+    }
+}
+
+static void fstate_save(const ota_state_t *o)
+{
+    fstate_write(o, -1);
 }
 
 static void ota_save(void)
@@ -361,13 +406,23 @@ static void office_load(office_t *o, char *text, size_t text_size)
     o->misses = o->follow = 0;
     if (storage_state_load(OFFICE_MISS_FILENAME, text, text_size)) {
         text_scan(text, "%1u %1u", &o->misses, &o->follow);
+    } else if (!storage_sd_is_ok()) {
+        /* 7.07: no card: the slots from flash; the misses are not kept (asked every hour all the same) */
+        ota_frec_t r;
+        if (fstate_usable() && fstate_newest(&r) >= 0) {
+            o->follow = frec_follow(&r);
+        }
     }
 }
 
 static void office_save(const office_t *o, char *text, size_t text_size)
 {
     snprintf(text, text_size, "%u %u\r\n", o->misses, o->follow);
-    storage_state_save(OFFICE_MISS_FILENAME, text);
+    if (storage_sd_is_ok()) {
+        storage_state_save(OFFICE_MISS_FILENAME, text);
+    } else {
+        fstate_write(NULL, (int)o->follow);
+    }
 }
 
 static void office_reached(char *text, size_t text_size)
@@ -793,7 +848,7 @@ bool ota_keypad_status(const telemetry_data_t *telem, int csq_dbm, int net, cons
     snprintf(s_path, sizeof(s_path),
              "/lpc/check?id=%.12s&p=%d&cc=%08lX&v=%s&c=%08lX&s=%c&t=%08lX&k=1&bv=%d.%02d&sig=%d&net=%d&op=%s&q=%lu&sd=%d",
              flash_nvram_get_station_id(), (int)UNIT_CFG, (unsigned long)fw_app_ctrl_crc(), FIRMWARE_VERSION,
-             (unsigned long)fw_app_running_crc(), (now_st.phase == 'D' || now_st.phase == 'd' || now_st.phase == 'L') ? '1' : failed ? '3' : '0',
+             (unsigned long)fw_app_running_crc(), (strchr("DdLl", now_st.phase) && now_st.phase) ? '1' : failed ? '3' : '0',
              (unsigned long)(failed ? now_st.image_crc : 0UL), bv / 100, bv % 100, csq_dbm, net, op[0] ? op : "NA",
              (unsigned long)pending, card ? 1 : 0);
     int len = 0, status = 0;

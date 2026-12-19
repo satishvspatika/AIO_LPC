@@ -365,7 +365,6 @@ static void vStatusSms_Task(void *pvParameters)
         strncpy(s_status_sms_substep, "CANCELLED       ", sizeof(s_status_sms_substep) - 1);
         s_status_sms_timer = 20;
     } else {
-        s_status_sms_state = ok ? STATUS_UI_SUCCESS : STATUS_UI_FAILED;
         /* v6.9.66: and whether the office page got it */
         if (office >= 0) {
             strncpy(s_status_sms_substep, ok ? (office ? "SMS+OFFICE OK   " : "SMS OK,OFFICE NO")
@@ -375,6 +374,7 @@ static void vStatusSms_Task(void *pvParameters)
             strncpy(s_status_sms_substep, "STATUS SENT OK  ", sizeof(s_status_sms_substep) - 1);
         }
         s_status_sms_timer = office >= 0 ? 100 : 60; /* 3 seconds display (5 with the office result) */
+        s_status_sms_state = ok ? STATUS_UI_SUCCESS : STATUS_UI_FAILED;     /* Last: the text above is whole */
     }
 
     log_job_stack();
@@ -1953,7 +1953,8 @@ static void render_screen(screen_type_t scr, const telemetry_data_t *telemetry, 
                     snprintf(line2, sizeof(line2), "%-16.16s", s_status_sms_substep);
                 } else if (s_status_sms_state == STATUS_UI_SUCCESS) {
                     snprintf(line1, sizeof(line1), "SEND STATUS SMS ");
-                    snprintf(line2, sizeof(line2), "STATUS SENT OK  ");
+                    /* 7.07: with what the office check gave (it said STATUS SENT OK when the office had not answered) */
+                    snprintf(line2, sizeof(line2), "%-16.16s", s_status_sms_substep);
                 } else if (s_status_sms_state == STATUS_UI_FAILED) {
                     /* v6.9.63: no confirmation is not a failure: don't send it again */
                     snprintf(line1, sizeof(line1), "%s", strncmp(s_status_sms_substep, "MAY HAVE", 8) ? "SEND STATUS SMS " : "NOT CONFIRMED   ");

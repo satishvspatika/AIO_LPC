@@ -38,6 +38,8 @@ EOS
 cc $F -DOTA_STOP_BEFORE_SLOT_S_FOR_TEST=330 -I$O -I$R/LPC1768/tests/host_stubs -I$R/LPC1768 -o $O/otat $R/LPC1768/tests/ota_test.c $R/LPC1768/ota.c $R/LPC1768/text_scan.c $R/LPC1768/office_sign.c $R/LPC1768/sms_cmd.c "$KEYDEF" && HOUR_PATH=$O/hour.txt $O/otat | tail -1
 sed -n '/^static size_t __attribute__((noinline)) get_collect/,/^const char \*sim7600_http_get/p' $R/LPC1768/sim7600_driver.c | sed '$d' > $O/get_collect.inc
 cc $F -I$O -o $O/otag $R/LPC1768/tests/ota_get_test.c && $O/otag | tail -1
+sed -n '/^#define GET_DROPPED_MS/,/^}/p' $R/LPC1768/sim7600_driver.c > $O/http_get.inc
+cc $F -I$O -o $O/hget $R/LPC1768/tests/http_get_test.c && $O/hget | tail -1
 # 7.07: the hourly question as the unit wrote it, to the real office page: taken and shown
 bash $R/bench/hourly_test.sh $O $KEY
 # 7.07: the office's commands and a change of the signing key, on the real office page (another test key is the old one)

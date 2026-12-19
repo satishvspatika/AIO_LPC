@@ -2334,6 +2334,8 @@ void sim7600_http_get_once(bool once)
     s_get_once = once;
 }
 
+#define GET_DROPPED_MS  5000    /* No answer this soon is a dropped connection, not a slow link */
+
 const char *sim7600_http_get(const char *host, uint16_t port, const char *path, int *len, int *status)
 {
     char cmd[80];
@@ -2341,7 +2343,8 @@ const char *sim7600_http_get(const char *host, uint16_t port, const char *path, 
     *status = 0;
     s_get_fail[0] = '\0';
     s_log_quiet = true;
-    for (int attempt = 0; attempt < (s_get_once ? 1 : 3); attempt++) {
+    int tries = s_get_once ? 1 : 3;
+    for (int attempt = 0; attempt < tries; attempt++) {
         if (!s_get_open) {
             clear_rx();
             send_raw("AT+NETOPEN?\r\n");
@@ -2379,8 +2382,15 @@ const char *sim7600_http_get(const char *host, uint16_t port, const char *path, 
             int body_at = -1;
             clear_rx();
             send_raw(s_http_req);
+            const portTickType asked_at = xTaskGetTickCount();
             const size_t total = get_collect(15000, status, &body_at);
-            if (total > 0) {
+            /* 7.07 (1961, 19 Dec 2026): the request reached the office damaged (400), or the connection was dropped at
+             * once with no answer: asked once more on a new connection, also where one try is the rule */
+            const bool damaged = (total > 0 && *status == 400);
+            if (attempt == 0 && (damaged || (total == 0 && (xTaskGetTickCount() - asked_at) < GET_DROPPED_MS / portTICK_RATE_MS))) {
+                tries = s_get_once ? 2 : 3;
+            }
+            if (total > 0 && !(damaged && attempt == 0)) {
                 s_rx_temp[total] = '\0';
                 s_get_fail[0] = '\0';
                 *len = (int)(total - (size_t)body_at);
