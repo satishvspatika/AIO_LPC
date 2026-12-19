@@ -71,7 +71,7 @@ cc $F -I$O -I$R/LPC1768 -o $O/rrt $R/LPC1768/tests/rain_return_test.c && $O/rrt 
 cc $F -I$R/LPC1768 -o $O/tst $R/LPC1768/tests/text_scan_test.c $R/LPC1768/text_scan.c && $O/tst $(ls $R/LPC1768/*.c | grep -v text_scan) | tail -1
 # 7.07: the packed log lines read the same as the plain ones
 python3 $R/scripts/pack_log.py $R/LPC1768 $O/packed > /dev/null
-{ sed -n '/^#ifdef LOG_PACKED/,/^}/p' $R/LPC1768/storage_log.c; sed -n '/^static char log_text_next/,/^}/p;/^static int format_log_line/,/^}/p' $R/LPC1768/storage_log.c; } > $O/log_line.inc
+sed -n '/^#ifdef LOG_PACKED/,/^static void format_log_time/p' $R/LPC1768/storage_log.c | sed '$d' > $O/log_line.inc
 cc $F -I$O -I$O/packed -o $O/lpt $R/LPC1768/tests/log_pack_test.c && $O/lpt | tail -1
 # 7.07: the clock put back over slots already recorded
 cc $F -I$R/LPC1768 -o $O/sat $R/LPC1768/tests/slot_again_test.c && $O/sat | tail -1

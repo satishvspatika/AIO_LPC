@@ -9,6 +9,7 @@
 #include "FreeRTOS.h"
 #include "task.h"
 #include "semphr.h"
+#include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -119,7 +120,7 @@ void storage_log_timer_step_10ms(void)
 }
 
 /* 7.07: a message's characters one at a time. The build packs the fixed log lines (scripts/pack_log.py, about
- * 3 KB of flash): such a text starts with 0x01, and a byte from 0x80 stands for two others in s_log_pairs.
+ * 3 KB of flash): such a text starts with 0x01, and a byte from 0x80 or from 0x02 to 0x1F stands for two others in s_log_pairs.
  * Any other message is passed on as it is. */
 #ifdef LOG_PACKED
 #include "log_pack_dict.h"
@@ -137,13 +138,39 @@ typedef struct {
 static char log_text_next(log_text_t *t)
 {
     unsigned char c = t->held ? t->hold[--t->held] : *t->p ? *t->p++ : 0;
-    while (t->packed && c >= 0x80 && t->held < LOG_PACK_DEPTH &&
-           (size_t)(c - 0x80) < sizeof(s_log_pairs) / sizeof(s_log_pairs[0])) {
-        t->hold[t->held++] = s_log_pairs[c - 0x80][1];
-        c = s_log_pairs[c - 0x80][0];
+    while (t->packed && (c >= 0x80 || (c > 1 && c < 0x20)) && t->held < LOG_PACK_DEPTH) {
+        const size_t at = c >= 0x80 ? c - 0x80u : c + 126u;
+        if (at >= sizeof(s_log_pairs) / sizeof(s_log_pairs[0])) {
+            break;
+        }
+        t->hold[t->held++] = s_log_pairs[at][1];
+        c = s_log_pairs[at][0];
     }
     return (char)c;
 }
+
+#ifdef LOG_PACKED
+/* 7.07: snprintf for a format the build packed. Unpacked into one shared buffer, not onto the caller's stack
+ * (short in some tasks): no other task runs meanwhile. Not for interrupts. */
+int snprintf_packed(char *out, unsigned int size, const char *format, ...)
+{
+    static char plain[LOG_PACK_FORMAT];
+    log_text_t text = { (const unsigned char *)format, true, 0, {0} };
+    size_t n = 0;
+    va_list ap;
+    va_start(ap, format);
+    vTaskSuspendAll();
+    (void)log_text_next(&text);     /* The 0x01 */
+    while (n < sizeof(plain) - 1 && (plain[n] = log_text_next(&text)) != '\0') {
+        n++;
+    }
+    plain[n] = '\0';
+    const int len = vsnprintf(out, size, plain, ap);
+    xTaskResumeAll();
+    va_end(ap);
+    return len;
+}
+#endif
 
 /* Builds one log line. Modem replies arrive as several lines: joining them here means every
  * line in the log starts with its time. Returns the length. */

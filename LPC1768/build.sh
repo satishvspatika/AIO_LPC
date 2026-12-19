@@ -106,6 +106,11 @@ else
     echo "Office key: none, so no hourly values to the office (a release build has it: OFFICE_SECRETS)"
 fi
 
+# 7.07: every format against its values, on the sources themselves (the packed ones cannot be checked)
+for src in "${LPC_DIR}"/{ctrl_isp,main,hal_power,intermcu_protocol,telemetry_formatter,sim7600_driver,ui_display,storage_log,flash_nvram,fw_app,fw_ctrl,health,ota,errlog,net_policy,sms_cmd}.c; do
+    ${CC} ${CFLAGS/-flto/} -fsyntax-only -Werror=format -I"${PACK_DIR}" -I"${OUT_DIR}" "${src}"
+done
+
 # Compile modular sources
 ${CC} ${CFLAGS} ${PACK_FLAGS} -I"${OUT_DIR}" "${PACK_DIR}/ctrl_isp.c" -o "${OUT_DIR}/ctrl_isp.o"
 ${CC} ${CFLAGS} ${PACK_FLAGS} "${PACK_DIR}/ctrl_isp_core.c" -o "${OUT_DIR}/ctrl_isp_core.o"
