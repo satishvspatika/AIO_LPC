@@ -31,6 +31,14 @@ long intermcu_clock_drift_sec(const char *a, const char *b)
     return d > 2 * 86400L ? -1 : d;
 }
 
+bool intermcu_rain_close_date(const char *t, char *out, size_t size)    /* November is enough here too */
+{
+    if (strlen(t) < 12 || t[0] != '2') return false;
+    const int hm = ((t[8] - '0') * 10 + t[9] - '0') * 60 + (t[10] - '0') * 10 + t[11] - '0';
+    snprintf(out, size, "%.6s%02d", t, (t[6] - '0') * 10 + t[7] - '0' + (hm >= 8 * 60 + 45));
+    return true;
+}
+
 /* ---- card ---- */
 static char s_csv[40000];
 static size_t s_csv_len, s_pos;
@@ -210,6 +218,22 @@ int main(void)
     CHECK(atoi(field(q, "sent")) == 93 && atoi(field(q, "bk")) == 4);
     q = health_query(&now, 50);
     CHECK(atoi(field(q, "sent")) == 89 && atoi(field(q, "bk")) == 0);
+
+    /* 7.07: the hourly values: today from 08:45, 18 slots to 13:00, the 10:00 one late */
+    {
+        char u[40], keep[16];
+        CHECK(health_hourly(&now, 0, u, sizeof(u)) && !strcmp(u, "12.62,20261119,18,0"));
+        CHECK(health_hourly(&now, 1, u, sizeof(u)) && !strcmp(u, "12.62,20261119,17,1"));
+        CHECK(health_hourly(&now, 40, u, sizeof(u)) && !strcmp(u, "12.62,20261119,17,40"));   /* The rest are older */
+        strcpy(keep, now.present_time);
+        snprintf(now.present_time, sizeof(now.present_time), "20261118084702");     /* The day's first slot */
+        CHECK(health_hourly(&now, 0, u, sizeof(u)) && !strcmp(u, "12.62,20261119,1,0"));
+        snprintf(now.present_time, sizeof(now.present_time), "20261118083202");     /* The last one of the day before */
+        CHECK(health_hourly(&now, 0, u, sizeof(u)) && !strcmp(u, "12.62,20261118,93,0"));
+        snprintf(now.present_time, sizeof(now.present_time), "NO_CLOCK");
+        CHECK(!health_hourly(&now, 0, u, sizeof(u)));
+        strcpy(now.present_time, keep);
+    }
 
     /* 1c. Day and night averages are averages (rounded), not the last value */
     {

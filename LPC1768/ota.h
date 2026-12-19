@@ -20,6 +20,8 @@ void ota_slot_not_sent(int slot, const char *time14);
 
 /* v6.9.64: at the start of every slot: new firmware that delivers no record for 2 h goes back */
 void ota_slot_begin(void);
+/* 7.07: once an hour, after the slot's record: battery, slots sent today and records waiting to the office page */
+void ota_hourly_step(int slot);
 /* 7.07: that slot found no network: not counted against new firmware */
 void ota_slot_no_network(void);
 

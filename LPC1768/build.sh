@@ -95,6 +95,17 @@ PACK_DIR="${OUT_DIR}/packed"
 python3 "${SCRIPTS_DIR}/pack_log.py" "${LPC_DIR}" "${PACK_DIR}"
 PACK_FLAGS="-DLOG_PACKED -I${PACK_DIR}"
 
+# 7.07: the key the hourly question to the office is signed with. Only in a build that names the file it is in
+# (OFFICE_SECRETS=<AIO9 secrets.h>, make_release.sh): the images in Debug/ are in git, the key must not be.
+if [ -n "${OFFICE_SECRETS:-}" ]; then
+    grep -E '^#define SEC_OFFICE_CMD "[^"]{32,64}"' "${OFFICE_SECRETS}" > "${PACK_DIR}/office_key.h" || {
+        echo "[ERROR] No SEC_OFFICE_CMD of 32 to 64 characters in ${OFFICE_SECRETS}"; exit 1; }
+    echo "Office key: in this build (do not commit its images)"
+else
+    echo '#define SEC_OFFICE_CMD ""' > "${PACK_DIR}/office_key.h"
+    echo "Office key: none, so no hourly values to the office (a release build has it: OFFICE_SECRETS)"
+fi
+
 # Compile modular sources
 ${CC} ${CFLAGS} ${PACK_FLAGS} -I"${OUT_DIR}" "${PACK_DIR}/ctrl_isp.c" -o "${OUT_DIR}/ctrl_isp.o"
 ${CC} ${CFLAGS} ${PACK_FLAGS} "${PACK_DIR}/ctrl_isp_core.c" -o "${OUT_DIR}/ctrl_isp_core.o"
@@ -116,6 +127,7 @@ ${CC} ${CFLAGS} ${PACK_FLAGS} "${PACK_DIR}/errlog.c" -o "${OUT_DIR}/errlog.o"
 ${CC} ${CFLAGS} ${PACK_FLAGS} "${PACK_DIR}/net_policy.c" -o "${OUT_DIR}/net_policy.o"
 ${CC} ${CFLAGS} ${PACK_FLAGS} "${PACK_DIR}/sms_cmd.c" -o "${OUT_DIR}/sms_cmd.o"
 ${CC} ${CFLAGS} ${PACK_FLAGS} "${PACK_DIR}/text_scan.c" -o "${OUT_DIR}/text_scan.o"
+${CC} ${CFLAGS} ${PACK_FLAGS} "${PACK_DIR}/office_sign.c" -o "${OUT_DIR}/office_sign.o"
 mkdir -p "${OUT_DIR}/boot"
 ${CC} ${CFLAGS} "${LPC_DIR}/boot/fw_journal.c" -o "${OUT_DIR}/boot/fw_journal.o"
 ${CC} ${CFLAGS} "${LPC_DIR}/cr_startup_lpc17.c" -o "${OUT_DIR}/cr_startup_lpc17.o"
@@ -192,6 +204,7 @@ ${CC} \
   "${OUT_DIR}/net_policy.o" \
   "${OUT_DIR}/sms_cmd.o" \
   "${OUT_DIR}/text_scan.o" \
+  "${OUT_DIR}/office_sign.o" \
   "${OUT_DIR}/ctrl_isp.o" \
   "${OUT_DIR}/ctrl_isp_core.o" \
   "${OUT_DIR}/boot/fw_journal.o" \

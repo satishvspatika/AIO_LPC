@@ -151,6 +151,7 @@ void health_day_record(const char *record, bool sendable, bool late, void *ctx)
     snprintf(ts, sizeof(ts), "%.4s%.2s%.2s%.2s%.2s00", record + 3, record + 8, record + 11, record + 14, record + 17);
     const int which = day_of(d, ts);
     if (which == 0) {
+        d->recs_today += sendable;
         d->late_today += (sendable && late);
         return;
     }
@@ -427,6 +428,21 @@ void health_sent(void)
     hf_change(0, 0, 0, true);
 }
 
+bool health_hourly(const telemetry_data_t *telem, uint32_t pending, char *out, size_t size)
+{
+    static health_day_t day;
+    char met[12];
+    if (!intermcu_rain_close_date(telem->present_time, met, sizeof(met))) {
+        return false;
+    }
+    health_day_start(&day, telem->present_time);
+    flash_log_visit_records(health_day_record, &day);
+    /* As the daily report: the queue sends oldest first, so what waits is the newest late records */
+    const int wait = (pending < (uint32_t)day.late_today) ? (int)pending : day.late_today;
+    const int bv = (int)(telem->bat1_volt * 100.0f + 0.5f);
+    snprintf(out, size, "%d.%02d,%s,%d,%lu", bv / 100, bv % 100, met, day.recs_today - wait, (unsigned long)pending);
+    return true;
+}
 
 const char *health_query(const telemetry_data_t *telem, uint32_t pending)
 {

@@ -46,6 +46,8 @@ bool sim7600_post_answered(void);
 /* One HTTP GET to our own server (firmware over the air). The socket stays open for the next call.
  * Returns the reply's body (text ending in 0, valid until the next modem call) and its length, or
  * NULL when no complete reply came. *status is the HTTP status when the server answered. */
+/* 7.07: true: one connection try, not three (the hourly question to the office); until set back */
+void sim7600_http_get_once(bool once);
 const char *sim7600_http_get(const char *host, uint16_t port, const char *path, int *len, int *status);
 void sim7600_http_get_close(void);
 const char *sim7600_http_get_fail_text(void);

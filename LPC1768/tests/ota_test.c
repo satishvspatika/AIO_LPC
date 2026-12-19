@@ -284,7 +284,10 @@ static enum { SRV_NONE, SRV_OFFER, SRV_CTRL } s_server = SRV_NONE;
 static bool s_server_dead = false;
 static bool s_asked_set, s_set_dead = false, s_builtin_dead = false;    /* 7.07: the address set by SMS, the built-in one */
 static int s_get_calls = 0, s_check_calls = 0, s_piece_calls = 0, s_closes = 0;
-static char s_last_check[512];
+static char s_last_check[512], s_last_hour[512];
+static int s_hour_calls = 0;
+static bool s_once = false;
+void sim7600_http_get_once(bool once) { s_once = once; }
 static uint32_t s_lowest_offset;
 static int s_fault_every = 0;       /* Every Nth piece request goes wrong, in turn: no reply, bad byte, short */
 static int s_fault_kind = 0;
@@ -310,6 +313,15 @@ const char *sim7600_http_get(const char *host, uint16_t port, const char *path, 
         *status = 200; *len = (int)strlen(s_reply);
         return s_reply;
     }
+    if (!strncmp(path, "/lpc/cmd?", 9)) {       /* 7.07: the hourly question */
+        CHECK(s_once);
+        s_hour_calls++;
+        snprintf(s_last_hour, sizeof(s_last_hour), "%s", path);
+        s_tick += 1500;
+        snprintf(s_reply, sizeof(s_reply), "CMD NONE\n"); *status = 200; *len = 9;
+        return s_reply;
+    }
+    CHECK(!s_once);
     unsigned long crc = 0, off = 0, n = 0;
     char id[16];
     CHECK(sscanf(path, "/lpc/fw?id=%15[^&]&c=%8lx&o=%lu&n=%lu", id, &crc, &off, &n) == 4);
@@ -343,6 +355,11 @@ const char *health_query(const telemetry_data_t *t, uint32_t pending)
     return "&hs=OK&bv=12.60&ok=95";
 }
 void health_sent(void) { s_health_sent++; }
+bool health_hourly(const telemetry_data_t *t, uint32_t pending, char *out, size_t size)
+{
+    (void)t; snprintf(out, size, "12.60,20261118,21,%lu", (unsigned long)pending);
+    return true;
+}
 const char *sim7600_http_get_fail_text(void) { return s_server_dead ? "CIPOPEN: +CIPOPEN: 0,4 ERROR" : ""; }
 
 /* ---- helpers ---- */
@@ -879,6 +896,30 @@ int main(void)
     fresh(); file_set(OTA_STATE_FILENAME, "11111111 11111111 0111000 I - 00 t79\r\n", 38);
     storage_state_save(OTA_STATE_FILENAME, "11111111 11111111 0111000 I - 00\r\n");
     { const int before = s_revert_reqs; for (int i = 0; i < 8; i++) ota_slot_begin(); CHECK(s_revert_reqs == before && phase() == 'I'); }
+
+    /* 7.07: the hourly question: 24 a day, one slot in four by station number (1922: 2) */
+    fresh(); s_hour_calls = 0; s_backlog = 3;
+    for (int k = 0; k < 96; k++) { set_clock(1, 10); ota_hourly_step(k); if (k < 2) CHECK(s_hour_calls == 0); if (k == 2) CHECK(s_hour_calls == 1); }
+    CHECK(s_hour_calls == 24 && strstr(s_last_hour, "/lpc/cmd?id=001922&p=") && strstr(s_last_hour, "&v=" FIRMWARE_VERSION "&z=20261117130110"));
+    CHECK(strstr(s_last_hour, "&u=12.60,20261118,21,3") && strlen(strstr(s_last_hour, "&h=")) == 3 + 16 + strlen("&u=12.60,20261118,21,3"));
+    if (getenv("HOUR_PATH")) { FILE *f = fopen(getenv("HOUR_PATH"), "w"); if (f) { fputs(s_last_hour, f); fclose(f); } }
+    /* Not on trial, not close to the next slot */
+    s_hour_calls = 0; s_trial = true; ota_hourly_step(2); s_trial = false; set_clock(12, 30); ota_hourly_step(2); CHECK(s_hour_calls == 0);
+    set_clock(11, 50); ota_hourly_step(2); CHECK(s_hour_calls == 1);
+    /* No answer: 4 times, then quiet until a check or SEND STATUS gets through */
+    fresh(); s_server_dead = true; for (int k = 0; k < 10; k++) { set_clock(1, 10); ota_hourly_step(2); }
+    CHECK(s_get_calls == 4);
+    s_server_dead = false; set_clock(1, 10); ota_hourly_step(2); CHECK(s_get_calls == 4);
+    CHECK(ota_keypad_status(&tel, -70, 2, "BSNL")); s_hour_calls = 0; ota_hourly_step(2); CHECK(s_hour_calls == 1);
+    fresh(); s_server_dead = true; for (int k = 0; k < 5; k++) { set_clock(1, 10); ota_hourly_step(2); }
+    s_server_dead = false; step(DAILY); s_hour_calls = 0; set_clock(1, 10); ota_hourly_step(2); CHECK(s_hour_calls == 1);
+    /* ... and a set address that never answered: the built-in one is asked in the fifth hour, then used */
+    fresh(); SET_ADDRESS(); s_set_dead = true;
+    for (int k = 0; k < 5; k++) { set_clock(1, 10); ota_hourly_step(2); CHECK(s_asked_set == (k < 4)); }
+    CHECK(file_find(OTA_SERVER_FILENAME) < 0);
+    /* With no card it asks all the same (the count is not kept) */
+    fresh(); s_sd_ok = false; s_flash_pending = 7; s_hour_calls = 0; ota_hourly_step(2);
+    CHECK(s_hour_calls == 1 && strstr(s_last_hour, "20261118,21,7"));
 
     printf("%s: ota_test, %d checks, %d failed\n", s_fails ? "FAILED" : "ALL PASS", s_checks_run, s_fails);
     return s_fails ? 1 : 0;

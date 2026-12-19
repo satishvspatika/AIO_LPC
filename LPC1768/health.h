@@ -4,6 +4,7 @@
 #define HEALTH_H
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 #include "intermcu_protocol.h"
 
@@ -12,6 +13,10 @@
  * record log (kept even when the card loses writes). pending: records still waiting to be sent.
  * Returns a static string (never NULL). */
 const char *health_query(const telemetry_data_t *telem, uint32_t pending);
+
+/* 7.07: "12.45,20261220,21,0" for the hourly question to the office: battery, the running MET day by its closing
+ * date, its slots delivered so far, records waiting. False: no usable clock. */
+bool health_hourly(const telemetry_data_t *telem, uint32_t pending, char *out, size_t size);
 
 /* The server took a report: the restart counts start again */
 void health_sent(void);
@@ -40,6 +45,7 @@ typedef struct {
     int recs;           /* Records of the day that were meant to be sent */
     int late;           /* ... of them not delivered in their own slot */
     int late_today;     /* Late records of the day now running */
+    int recs_today;     /* 7.07: ... and all of them meant to be sent */
     long bd_sum, bn_sum;
     int bd_n, bn_n;
     int bmin;           /* Hundredths of a volt */

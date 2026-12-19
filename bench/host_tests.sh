@@ -22,11 +22,22 @@ python3 $R/bench/rtc_check_test.py $R | tail -1
 for t in 0 1 2; do cc $F -DUNIT_CFG=$t -I$R/LPC1768 -o $O/sid$t $R/LPC1768/tests/station_id_test.c $R/LPC1768/telemetry_formatter.c && $O/sid$t | tail -1; done
 cc $F -I$R/LPC1768 -o $O/npt $R/LPC1768/tests/net_policy_test.c $R/LPC1768/net_policy.c && $O/npt | tail -1
 cc $F -I$R/LPC1768 -o $O/smst $R/LPC1768/tests/sms_cmd_test.c $R/LPC1768/sms_cmd.c && $O/smst | tail -1
+# 7.07: signing, against Python's
+KEY=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef; KEYDEF="-DSEC_OFFICE_CMD=\"$KEY\""
+cc $F "$KEYDEF" -I$R/LPC1768 -o $O/ost $R/LPC1768/tests/office_sign_test.c $R/LPC1768/office_sign.c && python3 - $O/ost $KEY <<'EOS'
+import hmac, subprocess, sys
+lines = ["x" * n for n in range(0, 300)] + ["AIO9Q1|001922|20261219091702a7"]
+got = subprocess.run([sys.argv[1]], input="\n".join(lines) + "\n", capture_output=True, text=True).stdout.split()
+bad = len(got) != len(lines) or any(g != hmac.new(sys.argv[2].encode(), l.encode(), "sha256").hexdigest() for g, l in zip(got, lines))
+print(f"{'FAILED' if bad else 'ALL PASS'}: office_sign_test, {len(lines)} texts")
+EOS
 # Firmware over the air: the download logic (pretend server, card and clock), and the modem reply
 # parser taken as it stands from the driver
-cc $F -DOTA_STOP_BEFORE_SLOT_S_FOR_TEST=330 -I$R/LPC1768/tests/host_stubs -I$R/LPC1768 -o $O/otat $R/LPC1768/tests/ota_test.c $R/LPC1768/ota.c $R/LPC1768/text_scan.c && $O/otat | tail -1
+cc $F -DOTA_STOP_BEFORE_SLOT_S_FOR_TEST=330 -I$R/LPC1768/tests/host_stubs -I$R/LPC1768 -o $O/otat $R/LPC1768/tests/ota_test.c $R/LPC1768/ota.c $R/LPC1768/text_scan.c $R/LPC1768/office_sign.c "$KEYDEF" && HOUR_PATH=$O/hour.txt $O/otat | tail -1
 sed -n '/^static size_t __attribute__((noinline)) get_collect/,/^const char \*sim7600_http_get/p' $R/LPC1768/sim7600_driver.c | sed '$d' > $O/get_collect.inc
 cc $F -I$O -o $O/otag $R/LPC1768/tests/ota_get_test.c && $O/otag | tail -1
+# 7.07: the hourly question as the unit wrote it, to the real office page: taken and shown
+bash $R/bench/hourly_test.sh $O $KEY
 # Health report (v6.9.60): built from a pretend SLOTS.CSV
 cc $F -I$R/LPC1768/tests/host_stubs -I$R/LPC1768 -o $O/hlt $R/LPC1768/tests/health_test.c $R/LPC1768/health.c $R/LPC1768/text_scan.c && $O/hlt | tail -1
 # 7.02: the SD backlog slot after slot against a pretend server, from the firmware's own code

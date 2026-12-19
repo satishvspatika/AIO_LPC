@@ -1085,6 +1085,7 @@ static slot_result_t execute_slot_transmission(telemetry_data_t *telem, int *out
 #if ENABLE_OTA
         /* Last of all, and only once this slot's record is with the server */
         if (result == SLOT_SENT) {
+            ota_hourly_step(slot_of_day(s_archive_slot_id));
             ota_slot_step(slot_of_day(s_archive_slot_id));
         }
 #endif

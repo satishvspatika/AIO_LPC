@@ -59,6 +59,7 @@
 #include <string.h>
 #include "text_scan.h"
 #include "office_srv.h"
+#include "office_sign.h"
 
 #define OTA_PIECE               1024U   /* The reply (headers + this) must fit the driver's 2 KB buffer */
 #define OTA_MAX_FILE            600000UL
@@ -341,6 +342,24 @@ static srv_choice_t ota_server_into(char *host_out, size_t host_size, uint16_t *
     return custom ? SRV_BUILT_IN_INSTEAD : SRV_BUILT_IN;
 }
 
+/* 7.07: the hourly question stops after this many in a row with no answer (a SIM that blocks the office would spend
+ * most of a minute on it, 24 times a day) until a check or a SEND STATUS gets through */
+#define OFFICE_QUIET_AFTER  4
+#define OFFICE_NEEDS_S      180     /* Not asked this close to the next slot */
+
+static unsigned office_misses(char *text, size_t text_size)
+{
+    unsigned n = 0;
+    return (storage_state_load(OFFICE_MISS_FILENAME, text, text_size) && text_scan(text, "%u", &n) == 1) ? n : 0;
+}
+
+static void office_reached(char *text, size_t text_size)
+{
+    if (office_misses(text, text_size) != 0) {
+        storage_state_delete(OFFICE_MISS_FILENAME);
+    }
+}
+
 /* 7.07: after a try: did the office asked answer as the office does? True: the built-in one is to be asked
  * from now on too. The file is written only when something changed. */
 static bool ota_server_note(srv_choice_t asked, bool ok, char *text, size_t text_size)
@@ -364,7 +383,11 @@ static bool ota_server_note(srv_choice_t asked, bool ok, char *text, size_t text
                  (unsigned)v.tries.builtin_ok);
         storage_state_save(OTA_SERVER_FILENAME, text);
     }
-    return what == OSRV_ASK_BUILTIN;
+    if (what == OSRV_ASK_BUILTIN) {
+        office_reached(text, text_size);    /* The hourly question goes to the built-in one now */
+        return true;
+    }
+    return false;
 }
 
 /* v6.9.63: a CTRL file. Only with no rain in this slot so far: the CTRL counts nothing while it
@@ -766,14 +789,72 @@ bool ota_keypad_status(const telemetry_data_t *telem, int csq_dbm, int net, cons
         ota_log("OTA", text);
     }
     ota_server_note(asked, ok, kp_text, sizeof(kp_text));
+    if (ok) {
+        office_reached(kp_text, sizeof(kp_text));
+    }
     s_keypad_result = ok ? 1 : 0;
     return ok;
 }
 
+/* Taken in each step: the slot's own copy is from its start, and these need the time left to the next slot */
+static telemetry_data_t s_now;
+
+static long seconds_left_at(const char *t)
+{
+    return (15 - two_digits(t + 10) % 15) * 60 - two_digits(t + 12);
+}
+
+/* 7.07 (user, 19 Dec 2026), as the AIO9 ESP32 units: once an hour the unit tells the office page its battery, the
+ * slots of the MET day sent so far and the records waiting: the units' question for commands,
+ *   GET /lpc/cmd?id=&p=&v=&z=<16 hex, new each time>&h=<signature>&u=<battery>,<MET day>,<sent>,<waiting>
+ * The modem is on for the slot's record anyway. The answer is "CMD NONE": the office gives an LPC no commands yet.
+ * The hour's slot is by station number. One try: the values go again in an hour. */
+void ota_hourly_step(int slot)
+{
+    static char said[48], sig[65], values[40], z[17];
+    const char *stn_id = flash_nvram_get_station_id();
+    if ((unsigned)(slot + 96) % 4U != (unsigned)(strtoul(stn_id, NULL, 10) % 4U) || fw_app_trial_unconfirmed() ||
+        !intermcu_get_telemetry(&s_now) || strlen(s_now.present_time) < 14 ||
+        seconds_left_at(s_now.present_time) < OFFICE_NEEDS_S) {
+        return;
+    }
+    const uint32_t pending = storage_sd_is_ok() ? storage_backlog_get_pending_count() : flash_log_pending_count();
+    /* The number used once: the time to the second, and the tick */
+    snprintf(z, sizeof(z), "%.14s%02x", s_now.present_time, (unsigned)(xTaskGetTickCount() & 0xFFU));
+    snprintf(said, sizeof(said), "AIO9Q1|%.12s|%s", stn_id, z);
+    if (!office_sign(said, sig) || !health_hourly(&s_now, pending, values, sizeof(values))) {
+        return;
+    }
+    const unsigned misses = office_misses(s_text, sizeof(s_text));
+    if (misses >= OFFICE_QUIET_AFTER) {
+        ota_log("OTA", "OTA: hourly values held: office not reached lately");
+        return;
+    }
+    const srv_choice_t asked = ota_server_into(s_host, sizeof(s_host), &s_port, s_text, sizeof(s_text));
+    snprintf(s_path, sizeof(s_path), "/lpc/cmd?id=%.12s&p=%d&v=%s&z=%s&h=%.16s&u=%s", stn_id, (int)UNIT_CFG,
+             FIRMWARE_VERSION, z, sig, values);
+    int len = 0, status = 0;
+    hal_power_heartbeat();
+    wd_checkin();
+    sim7600_http_get_once(true);
+    const char *body = sim7600_http_get(s_host, s_port, s_path, &len, &status);
+    sim7600_http_get_once(false);
+    const bool ok = body && status == 200 && strncmp(body, "CMD ", 4) == 0;
+    sim7600_http_get_close();       /* The check after it may go to another address */
+    if (ok) {
+        office_reached(s_text, sizeof(s_text));
+        snprintf(s_text, sizeof(s_text), "OTA: hourly values sent: %s", values);
+    } else {
+        snprintf(s_text, sizeof(s_text), "%u\r\n", misses + 1U);
+        storage_state_save(OFFICE_MISS_FILENAME, s_text);
+        snprintf(s_text, sizeof(s_text), "OTA: hourly values: no answer (HTTP %d) %.88s", status, sim7600_http_get_fail_text());
+    }
+    ota_log("OTA", s_text);
+    ota_server_note(asked, ok, s_text, sizeof(s_text));
+}
+
 void ota_slot_step(int slot)
 {
-    /* Taken now: the slot's own copy is from its start, and this needs the time left to the next slot */
-    static telemetry_data_t s_now;
     const telemetry_data_t *telem = &s_now;
     if (!intermcu_get_telemetry(&s_now)) {
         return;
@@ -864,8 +945,7 @@ void ota_slot_step(int slot)
         ota_log("OTA", "OTA: battery low, not checking for firmware");
         return;
     }
-    s_slot_boundary = xTaskGetTickCount() + (portTickType)((15 - (((t[10] - '0') * 10 + (t[11] - '0')) % 15)) * 60 -
-                                                           ((t[12] - '0') * 10 + (t[13] - '0'))) * configTICK_RATE_HZ;
+    s_slot_boundary = xTaskGetTickCount() + (portTickType)seconds_left_at(t) * configTICK_RATE_HZ;
 
     const srv_choice_t asked = ota_server_into(s_host, sizeof(s_host), &s_port, s_text, sizeof(s_text));
     int len = 0, status = 0;
@@ -929,6 +1009,7 @@ void ota_slot_step(int slot)
         goto done;
     }
     ota_server_note(asked, true, s_text, sizeof(s_text));
+    office_reached(s_text, sizeof(s_text));
     /* v6.9.63: "OTA CTRL" offers a CTRL file, in the same form as "OTA FW" */
     const bool ctrl = (strncmp(answer, "OTA CTRL ", 9) == 0);
     const char want = ctrl ? 'd' : to_flash ? 'L' : 'D';

@@ -52,7 +52,8 @@ for cfg in KSNDMC_TRG BIHAR_TRG KSNDMC_TWS; do
     ln -s "${ROOT}/tools" "${T}/tools"
     ln -s "${ROOT}/CMSISv1p30_LPC17xx" "${T}/CMSISv1p30_LPC17xx"
     sed -i '' "s/^#define UNIT_CFG .*/#define UNIT_CFG        ${cfg}/" "${T}/LPC1768/user_config.h"
-    (cd "${T}/LPC1768" && ./build.sh > "${LOGS}/${cfg}.log" 2>&1) || { tail -20 "${LOGS}/${cfg}.log"; exit 1; }
+    # 7.07: the office key, from the AIO9 project's secrets.h (not in git); no key, no release
+    (cd "${T}/LPC1768" && OFFICE_SECRETS="${OFFICE_SECRETS:-${ROOT}/../AIO9_5.0/secrets.h}" ./build.sh > "${LOGS}/${cfg}.log" 2>&1) || { tail -20 "${LOGS}/${cfg}.log"; exit 1; }
     grep -E "^Image" "${LOGS}/${cfg}.log" | sed "s/^/    ${cfg}: /"
 done
 

@@ -2324,6 +2324,12 @@ static void get_fail_note(const char *step)
     s_get_fail[n < sizeof(s_get_fail) ? n : sizeof(s_get_fail) - 1] = '\0';
 }
 
+static bool s_get_once = false;
+void sim7600_http_get_once(bool once)
+{
+    s_get_once = once;
+}
+
 const char *sim7600_http_get(const char *host, uint16_t port, const char *path, int *len, int *status)
 {
     char cmd[80];
@@ -2331,7 +2337,7 @@ const char *sim7600_http_get(const char *host, uint16_t port, const char *path, 
     *status = 0;
     s_get_fail[0] = '\0';
     s_log_quiet = true;
-    for (int attempt = 0; attempt < 3; attempt++) {
+    for (int attempt = 0; attempt < (s_get_once ? 1 : 3); attempt++) {
         if (!s_get_open) {
             clear_rx();
             send_raw("AT+NETOPEN?\r\n");
