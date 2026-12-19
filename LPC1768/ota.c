@@ -16,6 +16,7 @@
  * v6.9.64: then "<why> <n>": why phase F (sent as e=: N no record for 2 h after the install so the
  * unit went back, T another station type, K not a good image, D arrived damaged 3 times), and the
  * damaged downloads (phase D) or slots since the install (phase I) so far.
+ * 7.07: then "t<n>", every slot since the install; <n> leaves out those with no network.
  * and the same in lower case (d, i, f) for a CTRL file (v6.9.63, "OTA CTRL" answer): it is sent to the
  * CTRL by the code of MENU > FIRMWARE UPDATE > CTRL (fw_ctrl.c), whose bootloader tries it and goes
  * back to the old one if it doesn't run. One download at a time; the server offers the main board's
@@ -57,6 +58,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "text_scan.h"
+#include "office_srv.h"
 
 #define OTA_PIECE               1024U   /* The reply (headers + this) must fit the driver's 2 KB buffer */
 #define OTA_MAX_FILE            600000UL
@@ -70,6 +72,7 @@ typedef struct {
     char phase;
     char why;       /* v6.9.64: why phase F, '-' none */
     unsigned n;     /* v6.9.64: phase D: damaged downloads; phase I: slots since the install */
+    unsigned total; /* 7.07: phase I: those with no network too (n leaves them out) */
 } ota_state_t;
 #define OTA_MAX_REFETCH     3   /* v6.9.64: a damaged file is fetched again at most this often */
 
@@ -83,6 +86,7 @@ typedef struct {
 #define OTA_FSTATE_MAGIC    0x3153544FUL    /* 'OTS1' */
 #define OTA_PAGE            256UL           /* Slot B is written a flash page at a time */
 #define OTA_DELIVER_SLOTS   8   /* v6.9.64: new firmware must deliver a record within 2 h, or it goes back */
+#define OTA_TRIAL_MAX_SLOTS 80  /* 7.07: slots with no network are not counted in those 8; 20 h in all (under 100) */
 
 /* Static: this runs on the main task's stack, under the slot */
 static char s_text[176];   /* v6.9.57: room for the modem's reason */
@@ -103,7 +107,7 @@ typedef struct {
     uint8_t phase;
     uint8_t why;
     uint8_t n;
-    uint8_t pad;
+    uint8_t total;          /* 7.07; 0 in records from before */
     uint32_t crc;           /* Over the fields before it */
 } ota_frec_t;
 
@@ -174,6 +178,7 @@ static bool fstate_load(ota_state_t *o)
     o->phase = (char)r.phase;
     o->why = (char)r.why;
     o->n = r.n;
+    o->total = r.total;
     return true;
 }
 
@@ -186,7 +191,8 @@ static void fstate_save(const ota_state_t *o)
     ota_frec_t now;
     int at = fstate_newest(&now);
     if (at >= 0 && now.file_crc == o->file_crc && now.image_crc == o->image_crc && now.size == o->size &&
-        now.phase == (uint8_t)o->phase && now.why == (uint8_t)o->why && now.n == (uint8_t)(o->n % 100U)) {
+        now.phase == (uint8_t)o->phase && now.why == (uint8_t)o->why && now.n == (uint8_t)(o->n % 100U) &&
+        now.total == (uint8_t)(o->total % 100U)) {
         return;
     }
     ota_frec_t r;
@@ -199,6 +205,7 @@ static void fstate_save(const ota_state_t *o)
     r.phase = (uint8_t)o->phase;
     r.why = (uint8_t)o->why;
     r.n = (uint8_t)(o->n % 100U);
+    r.total = (uint8_t)(o->total % 100U);
     r.crc = ota_crc32((const uint8_t *)&r, offsetof(ota_frec_t, crc));
     uint32_t page = (at >= 0) ? ((uint32_t)at + 1U) : 0U;
     while (page < OTA_FSTATE_PAGES && !flash_blank(OTA_FSTATE_BASE + page * OTA_FSTATE_PAGE, OTA_FSTATE_PAGE)) {
@@ -220,9 +227,10 @@ static void fstate_save(const ota_state_t *o)
 
 static void ota_save(void)
 {
-    /* Fixed length: the file is overwritten in place */
-    snprintf(s_text, sizeof(s_text), "%08lX %08lX %07lu %c %c %02u\r\n", (unsigned long)s_st.file_crc,
-             (unsigned long)s_st.image_crc, (unsigned long)s_st.size, s_st.phase, s_st.why, s_st.n % 100U);
+    /* Fixed length: the file is overwritten in place. The "t" so that what is left of this line when an older
+     * version writes its shorter one over it is never read as a count */
+    snprintf(s_text, sizeof(s_text), "%08lX %08lX %07lu %c %c %02u t%02u\r\n", (unsigned long)s_st.file_crc,
+             (unsigned long)s_st.image_crc, (unsigned long)s_st.size, s_st.phase, s_st.why, s_st.n % 100U, s_st.total % 100U);
     if (storage_sd_is_ok() && !storage_state_save(OTA_STATE_FILENAME, s_text)) {
         ota_log("ERROR", "OTA: could not write OTA.DAT");
     }
@@ -235,13 +243,13 @@ static void ota_read_state(ota_state_t *o, char *text, size_t text_size)
 {
     unsigned long file_crc = 0, image_crc = 0, size = 0;
     char phase = '-', why = '-';
-    unsigned n = 0;
+    unsigned n = 0, total = 0;
     memset(o, 0, sizeof(*o));
     o->phase = '-';
     o->why = '-';
     /* LPC 7.03: the card's OTA.DAT while the card works (every version writes it), else the flash copy */
     if (storage_sd_is_ok() && storage_state_load(OTA_STATE_FILENAME, text, text_size) &&
-        text_scan(text, "%8lx %8lx %lu %c %c %u", &file_crc, &image_crc, &size, &phase, &why, &n) >= 4 &&
+        text_scan(text, "%8lx %8lx %lu %c %c %u t%2u", &file_crc, &image_crc, &size, &phase, &why, &n, &total) >= 4 &&
         strchr("DIFdifL", phase) && phase != '\0') {
         o->file_crc = file_crc;
         o->image_crc = image_crc;
@@ -249,6 +257,7 @@ static void ota_read_state(ota_state_t *o, char *text, size_t text_size)
         o->phase = phase;
         o->why = why;
         o->n = n;
+        o->total = total;
         return;
     }
     fstate_load(o);
@@ -288,27 +297,74 @@ static void ota_progress(const char *stage, unsigned percent)
     wd_checkin();
 }
 
-/* The server's address: this build's, unless the card says otherwise ("host port").
- * v6.9.66: into the caller's buffers, so the keypad check (another task) never writes s_text, s_host or
- * s_port while the main task uses them (ota_save formats the state in s_text, then saves it) */
-static void ota_server_into(char *host_out, size_t host_size, uint16_t *port_out, char *text, size_t text_size)
+/* The server's address: this build's, unless the card says otherwise (OTASRV.DAT, SET_OTA_SERVER):
+ * "host port worked misses built-in-answered". Only host and port in a file from before 7.07.
+ * 7.07 (as the ESP32 units): a wrong address cut the unit off from the office and its updates, and only an
+ * SMS could undo it. One that does not answer: the built-in office is asked too (office_srv.h). */
+typedef struct {
+    char host[44];
+    unsigned port, worked;
+    osrv_t tries;
+} ota_srv_t;
+
+static bool ota_srv_load(ota_srv_t *v, char *text, size_t text_size)
 {
-    unsigned port = OTA_SERVER_PORT;
-    snprintf(host_out, host_size, "%s", OTA_SERVER_HOST);
-    if (storage_state_load(OTA_SERVER_FILENAME, text, text_size)) {
-        char host[sizeof(s_host)] = "";
-        if (text_scan(text, "%43s %u", host, &port) >= 1 && strchr(host, '.') && port > 0 && port < 65536) {
-            snprintf(host_out, host_size, "%s", host);
-        } else {
-            port = OTA_SERVER_PORT;
-        }
+    unsigned misses = 0, builtin_ok = 0;
+    memset(v, 0, sizeof(*v));
+    v->port = OTA_SERVER_PORT;
+    if (!storage_state_load(OTA_SERVER_FILENAME, text, text_size) ||
+        text_scan(text, "%43s %u %1u %5u %1u", v->host, &v->port, &v->worked, &misses, &builtin_ok) < 1 ||
+        !strchr(v->host, '.') || v->port == 0 || v->port > 65535U) {
+        return false;
     }
-    *port_out = (uint16_t)port;
+    v->tries.misses = (uint16_t)misses;
+    v->tries.builtin_ok = (uint8_t)builtin_ok;
+    return true;
 }
 
-static void ota_server(void)
+/* v6.9.66: into the caller's buffers, so the keypad check (another task) never writes s_text, s_host or
+ * s_port while the main task uses them (ota_save formats the state in s_text, then saves it).
+ * 7.07: returns which was chosen, for ota_server_note() */
+typedef enum { SRV_BUILT_IN, SRV_SET, SRV_BUILT_IN_INSTEAD } srv_choice_t;
+
+static srv_choice_t ota_server_into(char *host_out, size_t host_size, uint16_t *port_out, char *text, size_t text_size)
 {
-    ota_server_into(s_host, sizeof(s_host), &s_port, s_text, sizeof(s_text));
+    ota_srv_t v;
+    const bool custom = ota_srv_load(&v, text, text_size);
+    if (custom && !osrv_builtin_turn(&v.tries, v.worked)) {
+        snprintf(host_out, host_size, "%s", v.host);
+        *port_out = (uint16_t)v.port;
+        return SRV_SET;
+    }
+    snprintf(host_out, host_size, "%s", OTA_SERVER_HOST);
+    *port_out = OTA_SERVER_PORT;
+    return custom ? SRV_BUILT_IN_INSTEAD : SRV_BUILT_IN;
+}
+
+/* 7.07: after a try: did the office asked answer as the office does? True: the built-in one is to be asked
+ * from now on too. The file is written only when something changed. */
+static bool ota_server_note(srv_choice_t asked, bool ok, char *text, size_t text_size)
+{
+    ota_srv_t v;
+    if (asked == SRV_BUILT_IN || !ota_srv_load(&v, text, text_size)) {
+        return false;
+    }
+    const osrv_t before = v.tries;
+    const int what = osrv_note(&v.tries, v.worked, asked == SRV_BUILT_IN_INSTEAD, ok);
+    if (what == OSRV_DROP) {
+        ota_log("OTA", "OTA: the office address that was set never answered, the built-in one does: back to it");
+        storage_state_delete(OTA_SERVER_FILENAME);
+        return false;
+    }
+    if (what == OSRV_MARK_WORKED) {
+        v.worked = 1;
+    }
+    if (what == OSRV_MARK_WORKED || v.tries.misses != before.misses || v.tries.builtin_ok != before.builtin_ok) {
+        snprintf(text, text_size, OTA_SERVER_FORMAT, v.host, v.port, v.worked, (unsigned)v.tries.misses,
+                 (unsigned)v.tries.builtin_ok);
+        storage_state_save(OTA_SERVER_FILENAME, text);
+    }
+    return what == OSRV_ASK_BUILTIN;
 }
 
 /* v6.9.63: a CTRL file. Only with no rain in this slot so far: the CTRL counts nothing while it
@@ -683,7 +739,7 @@ bool ota_keypad_status(const telemetry_data_t *telem, int csq_dbm, int net, cons
     static char host[sizeof(s_host)];
     static char kp_text[64];
     uint16_t port = 0;
-    ota_server_into(host, sizeof(host), &port, kp_text, sizeof(kp_text));
+    const srv_choice_t asked = ota_server_into(host, sizeof(host), &port, kp_text, sizeof(kp_text));
     static ota_state_t now_st;
     ota_read_state(&now_st, kp_text, sizeof(kp_text));
     const bool failed = (now_st.phase == 'F' || now_st.phase == 'f');
@@ -709,6 +765,7 @@ bool ota_keypad_status(const telemetry_data_t *telem, int csq_dbm, int net, cons
                  sim7600_http_get_fail_text());
         ota_log("OTA", text);
     }
+    ota_server_note(asked, ok, kp_text, sizeof(kp_text));
     s_keypad_result = ok ? 1 : 0;
     return ok;
 }
@@ -810,7 +867,7 @@ void ota_slot_step(int slot)
     s_slot_boundary = xTaskGetTickCount() + (portTickType)((15 - (((t[10] - '0') * 10 + (t[11] - '0')) % 15)) * 60 -
                                                            ((t[12] - '0') * 10 + (t[13] - '0'))) * configTICK_RATE_HZ;
 
-    ota_server();
+    const srv_choice_t asked = ota_server_into(s_host, sizeof(s_host), &s_port, s_text, sizeof(s_text));
     int len = 0, status = 0;
     unsigned long size = 0, file_crc = 0, image_crc = 0;
     /* v6.9.63: cc = the CTRL's running image (0 not known), so the server can offer a CTRL file. s and t
@@ -856,6 +913,10 @@ void ota_slot_step(int slot)
         snprintf(s_text, sizeof(s_text), "OTA: no answer from %.40s (HTTP %d) %.88s", s_host, status,
                  sim7600_http_get_fail_text());
         ota_log("OTA", s_text);
+        if (ota_server_note(asked, false, s_text, sizeof(s_text))) {
+            due = true;     /* 7.07: the built-in office is asked after the next slot, not in half a day */
+            retries = 0;
+        }
         if (due) {
             if (retries < OTA_RETRIES) {
                 snprintf(s_text, sizeof(s_text), "%.8s %u\r\n", t, retries + 1U);
@@ -867,6 +928,7 @@ void ota_slot_step(int slot)
         }
         goto done;
     }
+    ota_server_note(asked, true, s_text, sizeof(s_text));
     /* v6.9.63: "OTA CTRL" offers a CTRL file, in the same form as "OTA FW" */
     const bool ctrl = (strncmp(answer, "OTA CTRL ", 9) == 0);
     const char want = ctrl ? 'd' : to_flash ? 'L' : 'D';
@@ -906,6 +968,7 @@ void ota_slot_step(int slot)
             s_st.phase = want;
             s_st.why = '-';
             s_st.n = 0;
+            s_st.total = 0;
             ota_save();
         }
         if (want == 'L') {
@@ -922,7 +985,10 @@ done:
  * must deliver a record within OTA_DELIVER_SLOTS slots: the bootloader's trial only proves that it
  * runs and talks to the CTRL, not that it still reaches the server. Otherwise the previous firmware
  * is put back (the bootloader keeps it), so a unit can't be left silent by an update. The first
- * delivered slot ends this (ota_slot_step, phase I -> -). */
+ * delivered slot ends this (ota_slot_step, phase I -> -).
+ * 7.07: a slot with no network is taken off the count again (ota_slot_no_network): a good image went back
+ * after 2 h without coverage and was never taken again. OTA_TRIAL_MAX_SLOTS ends a trial that never gets one.
+ * Counted at the start all the same, so that a slot the new firmware restarts in counts. */
 void ota_slot_begin(void)
 {
     if (fw_app_trial_unconfirmed()) {     /* LPC 7.03: with no card too (the state is in flash) */
@@ -932,11 +998,13 @@ void ota_slot_begin(void)
     if (s_st.phase != 'I' || s_st.image_crc != fw_app_running_crc()) {
         return;
     }
-    if (++s_st.n <= OTA_DELIVER_SLOTS) {
+    s_st.n++;
+    s_st.total++;
+    if (s_st.n <= OTA_DELIVER_SLOTS && s_st.total <= OTA_TRIAL_MAX_SLOTS) {
         ota_save();
         return;
     }
-    ota_log("ERROR", "OTA: the new firmware delivered no record in 2 h: going back to the previous one");
+    ota_log("ERROR", "OTA: the new firmware delivered no record: going back to the previous one");
     s_st.why = 'N';
     s_st.phase = 'F';
     ota_save();
@@ -944,5 +1012,18 @@ void ota_slot_begin(void)
         storage_log_flush();
         vTaskDelay(1500 / portTICK_RATE_MS);
         NVIC_SystemReset();
+    }
+}
+
+/* 7.07: the modem answered but found no network: not the new firmware's doing */
+void ota_slot_no_network(void)
+{
+    if (fw_app_trial_unconfirmed()) {
+        return;
+    }
+    ota_load();
+    if (s_st.phase == 'I' && s_st.n > 0 && s_st.image_crc == fw_app_running_crc()) {
+        s_st.n--;
+        ota_save();
     }
 }

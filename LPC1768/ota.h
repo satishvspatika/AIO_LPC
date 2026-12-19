@@ -20,6 +20,8 @@ void ota_slot_not_sent(int slot, const char *time14);
 
 /* v6.9.64: at the start of every slot: new firmware that delivers no record for 2 h goes back */
 void ota_slot_begin(void);
+/* 7.07: that slot found no network: not counted against new firmware */
+void ota_slot_no_network(void);
 
 /* v6.9.66: SEND STATUS on the keypad also reaches the office page (the unit's check with k=1 and what it
  * sees now). The modem must be on, registered and held by the caller. net: 2 or 4 (G); carrier: the

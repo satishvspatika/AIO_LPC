@@ -1093,6 +1093,11 @@ static slot_result_t execute_slot_transmission(telemetry_data_t *telem, int *out
         format_slot_payload(payload, sizeof(payload), telem, -113);
         archive_slot(telem, -113, payload);
         *out_reason = "NO_NETWORK";
+#if ENABLE_OTA
+        if (sim7600_modem_answered()) {     /* 7.07: a modem that says nothing may be the new firmware's fault */
+            ota_slot_no_network();
+        }
+#endif
         result = save_slot_for_retry(telem, payload);
     }
 
@@ -1845,7 +1850,9 @@ static void run_slot(telemetry_data_t *telem, int min, int sec, int32_t slot_id)
         return;
     }
 #if ENABLE_OTA
-    ota_slot_begin();   /* v6.9.64: new firmware that delivers nothing for 2 h goes back */
+    if (!sending_stopped()) {   /* 7.07: a stopped unit sends nothing: that says nothing about new firmware */
+        ota_slot_begin();
+    }   /* v6.9.64: new firmware that delivers nothing for 2 h goes back */
 #endif
 
     /* With the LPC845 silent (hung, or on a failed firmware trial) there's no rain, battery or

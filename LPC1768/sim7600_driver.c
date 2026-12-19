@@ -3491,61 +3491,71 @@ static bool sms_get_answered_lately(const sms_in_t *m)
 }
 
 
-/* Messages out of an AT+CMGL list: +CMGL: <i>,"REC UNREAD","<from>","","<time>"\r\n<body>\r\n. Only
- * whole ones: a list cut short by the buffer ends with a message whose text may be cut too, and a
- * cut command ("SET_STN_ID 19" of 1903) must never run. Those stay on the SIM for the next slot. */
-static int split_inbox(const char *list)
+/* Quoted field i of a +CMGR header line (0 state, 1 sender, 2 name, 3 time stamp); empty if not there or too long */
+static void sms_field(const char *p, const char *line_end, int i, char *out, size_t size)
 {
-    int n = 0;
-    const char *p = strstr(list, "+CMGL: ");
-    while (p && n < SMS_INBOX_MAX) {
-        sms_in_t *m = &s_inbox[n];
-        m->from[0] = m->body[0] = m->ts[0] = '\0';
-        m->index = atoi(p + 7);
-        const char *line_end = strstr(p, "\r\n");
-        if (!line_end) {
-            break;
+    out[0] = '\0';
+    for (int quote = 0; p < line_end; p++) {
+        if (*p != '"') {
+            continue;
         }
-        /* Sender: the third quoted field (after "REC UNREAD") */
-        const char *q = p;
-        for (int i = 0; i < 1 && q && q < line_end; i++) {   /* Past "REC UNREAD" */
-            q = strchr(q, '"');
-            q = q ? strchr(q + 1, '"') : NULL;
-            q = q ? q + 1 : NULL;
-        }
-        q = q ? strchr(q, '"') : NULL;
-        if (q && q < line_end) {
-            const char *e = strchr(q + 1, '"');
-            if (e && e < line_end && (size_t)(e - q - 1) < sizeof(m->from)) {
-                memcpy(m->from, q + 1, (size_t)(e - q - 1));
-                m->from[e - q - 1] = '\0';
+        if (quote++ == i * 2) {
+            const char *e = strchr(p + 1, '"');
+            if (e && e < line_end && (size_t)(e - p - 1) < size) {
+                memcpy(out, p + 1, (size_t)(e - p - 1));
+                out[e - p - 1] = '\0';
             }
-            /* Then "" (name) and the time stamp */
-            const char *t = e ? strchr(e + 1, '"') : NULL;
-            t = (t && t < line_end) ? strchr(t + 1, '"') : NULL;
-            t = (t && t < line_end) ? strchr(t + 1, '"') : NULL;
-            const char *te = (t && t < line_end) ? strchr(t + 1, '"') : NULL;
-            if (te && te < line_end && (size_t)(te - t - 1) < sizeof(m->ts)) {
-                memcpy(m->ts, t + 1, (size_t)(te - t - 1));
-                m->ts[te - t - 1] = '\0';
-            }
+            return;
         }
-        const char *body = line_end + 2;
-        const char *next = strstr(body, "+CMGL: ");
-        const char *ok = strstr(body, "\r\nOK");
-        const char *stop = next;
-        if (ok && (!stop || ok < stop)) {
-            stop = ok;
-        }
-        if (!stop) {
-            break;      /* Cut short: not taken */
-        }
-        size_t len = (size_t)(stop - body);
-        sms_copy_body(m->body, sizeof(m->body), body, len);     /* 7.06: a long UCS2 one decoded, not cut */
-        n++;
-        p = next;
     }
-    return n;
+}
+
+/* 7.07: the list gives only the places of the messages; each is then read by itself with AT+CMGR=<i>, and sender,
+ * time and text come from that answer. In the list a message's text could hold a whole "+CMGL: ..." line with an
+ * office number in it, and was taken as a command from that number. A place named in a text is harmless: what is
+ * read there is what the modem holds. The text is always whole too, however long the list (a cut command,
+ * "SET_STN_ID 19" of 1903, must never run). One the modem does not give now stays for the next check. */
+static int __attribute__((noinline)) read_inbox(const char *list)
+{
+    int n = 0, places[SMS_INBOX_MAX];
+    for (const char *p = strstr(list, "+CMGL: "); p && n < SMS_INBOX_MAX; p = strstr(p + 7, "+CMGL: ")) {
+        const int place = atoi(p + 7);
+        bool known = (p[7] < '0' || p[7] > '9' || !strstr(p, "\r\n"));    /* Or a line cut short by the buffer */
+        for (int i = 0; i < n; i++) {
+            known = known || places[i] == place;
+        }
+        if (!known) {
+            places[n++] = place;
+        }
+    }
+    int got = 0;
+    for (int i = 0; i < n; i++) {
+        char cmd[24];
+        snprintf(cmd, sizeof(cmd), "AT+CMGR=%d\r\n", places[i]);
+        clear_rx();
+        s_log_quiet = true;
+        s_list_wait = true;     /* "ERROR" in the text is not the modem's */
+        send_raw(cmd);
+        const bool whole = wait_response("\r\nOK\r\n", 3000, s_sms_capture2, sizeof(s_sms_capture2));
+        s_list_wait = false;
+        s_log_quiet = false;
+        const char *p = whole ? strstr(s_sms_capture2, "+CMGR: ") : NULL;
+        const char *line_end = p ? strstr(p, "\r\n") : NULL;
+        if (!line_end) {
+            continue;
+        }
+        sms_in_t *m = &s_inbox[got++];
+        m->index = places[i];
+        sms_field(p, line_end, 1, m->from, sizeof(m->from));
+        sms_field(p, line_end, 3, m->ts, sizeof(m->ts));
+        const char *body = line_end + 2;
+        const char *stop = line_end;        /* The last OK: the text may have one of its own */
+        for (const char *k = strstr(line_end, "\r\nOK"); k; k = strstr(k + 1, "\r\nOK")) {
+            stop = k;
+        }
+        sms_copy_body(m->body, sizeof(m->body), body, stop > body ? (size_t)(stop - body) : 0);
+    }
+    return got;
 }
 
 static bool sender_is_office(const char *from, const remote_settings_t *r)
@@ -3719,7 +3729,7 @@ static void sms_run(sms_in_t *m, const telemetry_data_t *telemetry)
             storage_state_delete(OTA_SERVER_FILENAME);
             snprintf(out, osz, "STN %s OTA SERVER DEFAULT %s:%d", stn, OTA_SERVER_HOST, OTA_SERVER_PORT);
         } else {
-            snprintf(text, sizeof(text), "%-43s %5u\r\n", host, (unsigned)port);
+            snprintf(text, sizeof(text), OTA_SERVER_FORMAT, host, (unsigned)port, 0U, 0U, 0U);  /* Not known to work yet */
             snprintf(out, osz, storage_state_save(OTA_SERVER_FILENAME, text) ? "STN %s OTA SERVER SET %s:%u" : "STN %s OTA SERVER NOT SET: card write failed (%s:%u)",
                      stn, host, (unsigned)port);
         }
@@ -3834,7 +3844,7 @@ static bool list_sms(char *cap, size_t cap_size)
     s_list_wait = false;
     /* 7.06: a list longer than the 2 KB receive buffer (about 12 messages: operator adverts) never
      * showed its closing OK, so nothing was read or deleted and no command was seen again. Its start
-     * is in s_rx_temp: split_inbox() takes only whole messages, they are deleted, the rest next time. */
+     * is in s_rx_temp: read_inbox() reads the first few, they are deleted, the rest next time. */
     if (!listed && !cap[0] && strstr(s_rx_temp, "+CMGL: ")) {
         strncpy(cap, s_rx_temp, cap_size - 1);
         cap[cap_size - 1] = '\0';
@@ -3940,7 +3950,7 @@ int sim7600_check_incoming_sms(const telemetry_data_t *telemetry, bool in_slot)
     /* Build 10: one line per message (the whole list in one line was cut at about 300 characters, so
      * messages 3 and 4 never showed in the log; 001903, 14 Nov 16:01) */
     /* Copied out first: the replies reuse the capture buffer. Each message has its own sender. */
-    int n = split_inbox(s_sms_capture);
+    int n = read_inbox(s_sms_capture);
     for (int i = 0; i < n; i++) {
         static char line[120];   /* Static: Modem task stack */
         snprintf(line, sizeof(line), "In #%d from %s at %.17s: %.60s", s_inbox[i].index, s_inbox[i].from,

@@ -282,6 +282,7 @@ fw_result_t fw_ctrl_check(const char *name, fw_file_info_t *info, fw_progress_fn
 /* ---- server and modem ---- */
 static enum { SRV_NONE, SRV_OFFER, SRV_CTRL } s_server = SRV_NONE;
 static bool s_server_dead = false;
+static bool s_asked_set, s_set_dead = false, s_builtin_dead = false;    /* 7.07: the address set by SMS, the built-in one */
 static int s_get_calls = 0, s_check_calls = 0, s_piece_calls = 0, s_closes = 0;
 static char s_last_check[512];
 static uint32_t s_lowest_offset;
@@ -292,13 +293,13 @@ static uint32_t s_piece_ms = 500;
 static char s_reply[2100];
 const char *sim7600_http_get(const char *host, uint16_t port, const char *path, int *len, int *status)
 {
-    CHECK(!strcmp(host, s_files[0].used && file_find("OTASRV.DAT") >= 0 ? "10.1.2.3" : OTA_SERVER_HOST));
-    CHECK(port == (file_find("OTASRV.DAT") >= 0 ? 8080 : 80));
+    s_asked_set = !strcmp(host, "10.1.2.3");
+    CHECK(s_asked_set ? port == 8080 && file_find("OTASRV.DAT") >= 0 : !strcmp(host, OTA_SERVER_HOST) && port == 80);
     CHECK(s_open < 0 || strncmp(path, "/lpc/check", 10));
     CHECK(strlen(path) < 440);
     s_get_calls++;
     *len = 0; *status = 0;
-    if (s_server_dead) { s_tick += 15000; return NULL; }
+    if (s_server_dead || (s_asked_set ? s_set_dead : s_builtin_dead)) { s_tick += 15000; return NULL; }
     if (!strncmp(path, "/lpc/check?", 11)) {
         s_check_calls++;
         snprintf(s_last_check, sizeof(s_last_check), "%s", path);
@@ -363,7 +364,7 @@ static void fresh(void)
     for (int i = 0; i < FILES; i++) if (s_files[i].used) { free(s_files[i].data); s_files[i].used = false; }
     s_open = -1; s_tick += 5000; set_clock(1, 10);
     s_battery = 12.6f; s_running = 0x11111111UL; s_trial = false; s_sd_ok = true; s_backlog = 0; s_card_write_fails = false;
-    s_server = SRV_NONE; s_server_dead = false; s_get_calls = s_check_calls = s_piece_calls = s_closes = 0;
+    s_server = SRV_NONE; s_server_dead = s_set_dead = s_builtin_dead = false; s_get_calls = s_check_calls = s_piece_calls = s_closes = 0;
     s_fault_every = 0; s_fault_kind = 0; s_all_pieces_bad = false; s_gone = false; s_piece_ms = 500;
     s_health_built = s_health_sent = 0; s_health_pending = 99;
     memset(s_flash, 0xFF, sizeof(s_flash)); s_programs = s_erases8 = s_slot_b_erases = s_prog_fail_in = 0;
@@ -817,6 +818,67 @@ int main(void)
     }
     CHECK(s_erases8 >= 1 && s_pendings == 8);
     new_binary(111000, 7);
+
+    /* 7.07: an office address that does not answer. Never answered: after 4 tries the built-in one is asked,
+     * at the next slot, and once it answers the address is dropped */
+    char srv[64];
+    telemetry_data_t tel; intermcu_get_telemetry(&tel);
+#define SET_ADDRESS() do { snprintf(srv, sizeof(srv), OTA_SERVER_FORMAT, "10.1.2.3", 8080U, 0U, 0U, 0U); file_set(OTA_SERVER_FILENAME, srv, (uint32_t)strlen(srv)); } while (0)
+    fresh(); SET_ADDRESS(); s_set_dead = true;
+    for (int k = 0; k < 4; k++) { CHECK(!step(DAILY + (k ? 1 : 0))); CHECK(s_get_calls == k + 1 && s_asked_set); }
+    CHECK(file_find(OTA_SERVER_FILENAME) >= 0 && file_find(OTA_RETRY_FILENAME) >= 0);
+    CHECK(!step(DAILY + 1)); CHECK(s_get_calls == 5 && !s_asked_set && s_check_calls == 1 && file_find(OTA_SERVER_FILENAME) < 0);
+    CHECK(!step(DAILY)); CHECK(!s_asked_set && s_check_calls == 2);
+    /* ... the built-in one not answering either: in turn, never dropped; the set one answers: kept, marked */
+    fresh(); SET_ADDRESS(); s_set_dead = s_builtin_dead = true;
+    { int set = 0; for (int k = 0; k < 24; k++) { step(DAILY); set += s_asked_set; } CHECK(set == 14); }
+    s_set_dead = false;
+    for (int k = 0; k < 2; k++) step(DAILY);
+    CHECK(s_check_calls == 1 && file_find(OTA_SERVER_FILENAME) >= 0);
+    CHECK(storage_state_load(OTA_SERVER_FILENAME, srv, sizeof(srv)) && !strcmp(srv + 49, " 1 00000 0\r\n"));
+    /* One that worked: 12 tries before the built-in one, and it is kept; back at once when it answers again */
+    s_set_dead = true; s_builtin_dead = false;
+    for (int k = 0; k < 12; k++) { step(DAILY); CHECK(s_asked_set); }
+    { int set = 0; for (int k = 0; k < 16; k++) { step(DAILY); set += s_asked_set; } CHECK(set == 2); }
+    CHECK(file_find(OTA_SERVER_FILENAME) >= 0);
+    s_set_dead = false;
+    for (int k = 0; k < 8; k++) step(DAILY);
+    CHECK(s_asked_set); step(DAILY); CHECK(s_asked_set);
+    /* SEND STATUS on the keypad counts and falls back too */
+    fresh(); SET_ADDRESS(); s_set_dead = true;
+    for (int k = 0; k < 4; k++) CHECK(!ota_keypad_status(&tel, -70, 2, "BSNL"));
+    CHECK(ota_keypad_status(&tel, -70, 2, "BSNL") && !s_asked_set && file_find(OTA_SERVER_FILENAME) < 0);
+    /* A file from before 7.07 ("host port") and one that is damaged */
+    fresh(); snprintf(srv, sizeof(srv), "%-43s %5u\r\n", "10.1.2.3", 8080U); file_set(OTA_SERVER_FILENAME, srv, 51); step(DAILY);
+    CHECK(s_asked_set && s_check_calls == 1);
+    fresh(); file_set(OTA_SERVER_FILENAME, "rubbish\r\n", 9); step(DAILY); CHECK(!s_asked_set && s_check_calls == 1);
+
+    /* 7.07: new firmware where there is no network: those slots are not counted, 20 h in all */
+    for (int card = 0; card < 2; card++) {
+        fresh(); s_sd_ok = card; if (card) new_firmware(340936, 1); s_server = SRV_OFFER;
+        CHECK(step(DAILY)); s_running = s_fw_image_crc; s_server = SRV_NONE;
+        const int before = s_revert_reqs;
+        for (int i = 0; i < 80; i++) { ota_slot_begin(); ota_slot_no_network(); }
+        CHECK(s_revert_reqs == before && fphase() == 'I');
+        if (!setjmp(s_reset)) ota_slot_begin();
+        CHECK(s_revert_reqs == before + 1 && fphase() == 'F');
+        /* 60 without network, then 8 with it and nothing delivered: back at the 9th, as before */
+        fresh(); s_sd_ok = card; s_server = SRV_OFFER; CHECK(step(DAILY)); s_running = s_fw_image_crc; s_server = SRV_NONE;
+        for (int i = 0; i < 60; i++) { ota_slot_begin(); ota_slot_no_network(); }
+        for (int i = 0; i < 8; i++) ota_slot_begin();
+        CHECK(s_revert_reqs == before + 1);
+        if (!setjmp(s_reset)) ota_slot_begin();
+        CHECK(s_revert_reqs == before + 2);
+        /* ... and delivered after 60 without: kept */
+        fresh(); s_sd_ok = card; s_server = SRV_OFFER; CHECK(step(DAILY)); s_running = s_fw_image_crc; s_server = SRV_NONE;
+        for (int i = 0; i < 60; i++) { ota_slot_begin(); ota_slot_no_network(); }
+        ota_slot_begin(); CHECK(!step(DAILY + 1)); CHECK(fphase() == '-' && s_revert_reqs == before + 2);
+        new_binary(111000, 7);
+    }
+    /* An older version's shorter line written over ours: what is left is not read as a count */
+    fresh(); file_set(OTA_STATE_FILENAME, "11111111 11111111 0111000 I - 00 t79\r\n", 38);
+    storage_state_save(OTA_STATE_FILENAME, "11111111 11111111 0111000 I - 00\r\n");
+    { const int before = s_revert_reqs; for (int i = 0; i < 8; i++) ota_slot_begin(); CHECK(s_revert_reqs == before && phase() == 'I'); }
 
     printf("%s: ota_test, %d checks, %d failed\n", s_fails ? "FAILED" : "ALL PASS", s_checks_run, s_fails);
     return s_fails ? 1 : 0;

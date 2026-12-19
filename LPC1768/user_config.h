@@ -21,7 +21,7 @@
 
 /* Firmware version, the number alone: the office OTA check (v=), the .hex image header and the SD card menu
  * ("FW 7.01 FOUND"). v7.01 (24 Nov 2026): the version line common to all units starts here (was v6.9.66). */
-#define FIRMWARE_VERSION "7.06"
+#define FIRMWARE_VERSION "7.07"
 
 /* v7.01: the unit name, as on the ESP32 units (TRGE-BIH-7.01-M): <product>-<network>-<version>, product
  * TRGL/TWSL (L: LPC). On the LCD (MENU > FIRMWARE), in the status report and SMS, and in the boot and error
@@ -199,6 +199,7 @@
 #endif
 #define OTA_SERVER_HOST         "187.127.175.183"
 #define OTA_SERVER_PORT         80
+#define OTA_SERVER_FORMAT       "%-43s %5u %1u %05u %1u\r\n"   /* 7.07: host port worked misses built-in-answered (ota.c) */
 #define OTA_SERVER_FILENAME     "OTASRV.DAT"
 #define OTA_FILE_FILENAME       "OTA.TMP"     /* The firmware file as it comes in */
 #define OTA_STATE_FILENAME      "OTA.DAT"
