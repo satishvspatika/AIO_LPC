@@ -440,6 +440,10 @@ def init_db():
             con.execute("ALTER TABLE stations ADD COLUMN mobile TEXT DEFAULT ''")
             con.execute("ALTER TABLE stations ADD COLUMN mobile_src TEXT DEFAULT ''")
             con.execute("ALTER TABLE stations ADD COLUMN mobile_at INTEGER DEFAULT 0")
+        # 19 Dec 2026 (user): what came with the hourly question (u=battery,MET day,slots sent,records waiting)
+        if "hourly" not in cols:
+            con.execute("ALTER TABLE stations ADD COLUMN hourly TEXT DEFAULT ''")
+            con.execute("ALTER TABLE stations ADD COLUMN hourly_at INTEGER DEFAULT 0")
         con.execute("CREATE TABLE IF NOT EXISTS commands (id INTEGER PRIMARY KEY AUTOINCREMENT, key TEXT, cmd TEXT, at INTEGER,"
                     " sent_at INTEGER DEFAULT 0, sends INTEGER DEFAULT 0, done_at INTEGER DEFAULT 0,"
                     " state TEXT DEFAULT 'wait', reply TEXT DEFAULT '')")
@@ -1030,6 +1034,24 @@ def heard_at(s):
     return max(s["last_seen"] or 0, s["poll_at"] or 0)
 
 
+HOURLY_RE = re.compile(r"([0-9]{1,2}\.[0-9]{2}),([0-9]{1,8}),([0-9]{1,3}),([0-9]{1,6})")
+
+
+def hourly_text(s):
+    """19 Dec 2026 (user): '21 of 21 slots sent today, 0 waiting, battery 4.05 V', as the unit said at its last hourly
+    question (AIO9 7.07 on); '' when it never did. Counted against the slots due by then, not 96: the day is not over."""
+    m = HOURLY_RE.fullmatch(s["hourly"] or "")
+    if not m:
+        return ""
+    bat, day, sent, waiting = m[1], m[2], int(m[3]), m[4]
+    t = time.gmtime(s["hourly_at"] + 19800 + 86400 - (8 * 60 + 45) * 60)     # the MET day (08:45 to 08:30) by its closing date
+    due = min(96, (t.tm_hour * 60 + t.tm_min) // 15 + 1)
+    out = []
+    if day == time.strftime("%Y%m%d", t):       # else the unit's clock is wrong: the count would mislead
+        out.append(f"{sent} of {max(due, sent)} slots sent today")
+    return ", ".join(out + [f"{waiting} waiting", f"battery {bat} V"])
+
+
 def cmd_version(s):
     """The firmware the unit named last, in its check or in its question for commands. The question comes every hour,
     the check twice a day: a unit just updated to 7.06 could not be sent a command until its next check."""
@@ -1063,6 +1085,8 @@ def unit_cmd(q):
         if q_ok and not row["qsig"]:
             con.execute("UPDATE stations SET qsig=1 WHERE key=?", (key,))
         con.execute("UPDATE stations SET poll_at=?, poll_ver=?, poll_sg=? WHERE key=?", (now, ver, 1 if z else 0, key))
+        if q_ok and HOURLY_RE.fullmatch(q.get("u", "")):
+            con.execute("UPDATE stations SET hourly=?, hourly_at=? WHERE key=?", (q["u"], now, key))
         bad_ok = q.get("r") != "BADSIG" or not (q_ok or "gb" in q) or (
             CMD_KEY and hmac.compare_digest(q.get("gb", ""), cmd_sign(f"AIO9BAD1|{q.get('a', '')}")[:32]))
         if q_ok and ("sim" in q or "mob" in q):
@@ -1989,7 +2013,7 @@ def live_row(s, build, ctrl):
     cls, label, detail, pct = station_state(s, build)
     a = attention(s, health_of(s))
     return {"k": s["key"], "cls": cls, "label": label, "detail": detail, "pct": pct,
-            "short": short_text(s, label, build),
+            "short": short_text(s, label, build), "hourly": hourly_text(s),
             "step": update_step(label), "seen": when(heard_at(s)), "ver": s["version"] or "—",
             "crc": s["running_crc"] or "", "dot": a[0][0] if a else "ok",
             "dot_t": ", ".join(t for _, t in a), "ctrl": list(ctrl) if ctrl else None, "busy": cls == "busy"}
@@ -2029,6 +2053,7 @@ function apply(d){
       each(el,'.js-detail',function(p){p.textContent=r.detail;p.hidden=!r.detail;});
       each(el,'.js-short',function(p){p.textContent=r.short;p.hidden=!r.short;});
       each(el,'.js-seen',function(p){p.textContent=r.seen;});
+      each(el,'.js-hourly',function(p){p.textContent=r.hourly;p.hidden=!r.hourly;});
       each(el,'.js-ver',function(p){p.textContent=r.ver;});
       each(el,'.js-crc',function(p){p.textContent=r.crc;});
       each(el,'.js-dot',function(p){p.className='dot js-dot'+(r.dot==='ok'?'':' '+r.dot);p.title=r.dot_t;});
@@ -2663,7 +2688,8 @@ def stations_tab(ptype, search, show=""):
         else:
             bat = "<span class='mute'>—</span>"
         carrier = esc(hl.get("op") or "") + (f" <span class='mute'>{esc(hl['net'])}G</span>" if hl.get("net") in ("2", "4") else "")
-        middle = (f"<td class='nw'>{sent_text(hl)}</td><td class='nw'>{bat}</td>"
+        hourly = hourly_text(s)
+        middle = (f"<td class='nw'>{sent_text(hl)}<div class='sub js-hourly'{'' if hourly else ' hidden'}>{esc(hourly)}</div></td><td class='nw'>{bat}</td>"
                   f"<td class='nw'>{carrier or '<span class=mute>—</span>'}</td>")
         # Stop, while the update has not reached the unit yet (once downloaded it installs anyway)
         stop = (f"<form method='post' action='/station' class='rowact'><input type='hidden' name='key' value='{esc(s['key'])}'>"
@@ -3205,6 +3231,8 @@ def station_page(key, message=""):
              + f"<div class='kv' style='margin-top:16px'>"
              f"<div><span>Firmware</span><span>{fw} <span class='crc js-crc'>{esc(s['running_crc'])}</span></span></div>"
              f"<div><span>Last contact</span><span class='js-seen'>{esc(when(heard_at(s)))}</span></div>"
+             + (f"<div><span>At its last hourly contact</span><span><span class='js-hourly'>{esc(hourly_text(s))}</span></span></div>"
+                if hourly_text(s) else "")
              + (f"<div><span>Last check for updates</span><span>{esc(when(s['last_seen']))}</span></div>" if s["poll_at"] else "")
              + f"<div><span>Last firmware change</span><span>{fw_change_text(s)}</span></div>"
              + (f"<div><span>Board</span>{board_name(s['profile'])}</div>" if s["profile"] in ESP_TYPES else "")
