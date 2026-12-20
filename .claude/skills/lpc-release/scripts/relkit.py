@@ -149,7 +149,7 @@ def sections(md):
 def email_text(md, subject, names, files):
     secs = sections(md); status = re.search(r"\*\*Status:?.*?(?=\n\n|\Z)", md, re.S)
     body = [f"Subject: {subject}", "", "Hello,", "", "Please find the firmware release attached.", ""]
-    if status: body += [plain(status.group(0)).replace("\n", " "), ""]
+    if status: body += [plain(status.group(0).replace("\n", " ")), ""]   # joined first: bold text may run over a line end
     body += ["For: " + ", ".join(names), "", "Attached:"] + [f"- {os.path.basename(f)} ({os.path.getsize(f)/1e6:.1f} MB)" for f in files]
     for want in (r"new\b|changed", r"test$|to test"):
         for h, t in secs:
