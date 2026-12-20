@@ -742,6 +742,9 @@ No voltage is looked at anywhere for sending, SMS, updates over the air or updat
   (`LOW_BATTERY` in SLOTS.CSV), and the modem is tried once an hour, never in a start that is itself a loss.
 - **End:** the first modem session that ends with the power still there (`TYPE_POWER`, 1). The stored records follow.
 - A key at the unit gives the modem at once. A stopped unit (VARSHA STOP) keeps its hourly question and listening slots.
+- **Run on 001961, 2026-12-20** (CTRL v1.19, SD card in): battery connector off and on 3 times before 11:29. Flash log: 3 loss pages;
+  11:30 and 11:45 stored with the modem off (`LOW_BATTERY`); 12:00 tried, all three delivered, held page written; 12:15 normal.
+  50 records, none missing or twice; office 15 of 15 sent, 0 waiting. Not tried: a weak battery that sags under the modem's load.
 - Works with CTRL v1.18 and v1.19. If the supply dips so far that only the LPC1768 loses its power-on state and the CTRL does
   not notice, the loss is not seen; the slot then behaves as before 7.07.
 
@@ -898,7 +901,7 @@ Unit 1922 (KSNDMC_TRG, Airtel IoT SIM) unless noted.
 | RAM | Fixed in v6.9.11: heap in AHB SRAM, about 16.8 KB main RAM free (was 764 B). Confirm on the long run |
 | SMS on 2G can take over a minute | Watch (power) |
 | Bihar SMS number | Closed: 9980945474 stays as the production number (user, 2026-11-09) |
-| Low battery | Closed in 7.07 (user, 2026-12-20): see "Low battery" in section 9. Simulated on the computer (`power_loss_test`), not yet run on a unit |
+| Low battery | Closed in 7.07 (user, 2026-12-20): see "Low battery" in section 9. Simulated (`power_loss_test`) and run on 001961 on 2026-12-20; a really weak battery not yet |
 | Log noise | Fixed in v6.9.14: the SMS poll and socket closes are no longer logged unless a message arrives |
 | Modem task stack | **Fixed in v6.9.15.** v6.9.10 cut it from 768 to 512 words, but `bench/stack_callgraph.py` kept the old limits, so the "200 B spare" reported since was against 768 words: at 512 the worst path (an SMS command reply that fails, restarts a silent modem and syncs the clock) was about 820 B short. 74 words free was measured on 1922 in the safety-wake slot (2026-11-08 16:07). Now 832 words (456 B spare in the worst case), heap 20 KB; the script's limits match the firmware |
 | LPC845 clock set back across a boundary | A server correction of 90 s or more across xx:00/15/30/45 runs that boundary twice: the stored 15-min sample keeps only the second part (CUM_RF stays right). Rare; not fixed |
