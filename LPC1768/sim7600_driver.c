@@ -1236,8 +1236,19 @@ static modem_worker_state_t s_worker_state = MODEM_ST_UNINIT;
 static bool s_time_synced_flag = false;
 static uint32_t s_cclk_poll_counter = 0;
 
+/* 7.07, low battery: the rail the CTRL switched on with this board goes off again, before the modem draws much */
+void sim7600_rail_cut(void)
+{
+    hal_power_modem_off();
+    s_rail_cut = true;
+    s_worker_state = MODEM_ST_UNINIT;
+}
+
 void sim7600_power_off(void)
 {
+    if (s_rail_cut) {
+        return;     /* Off already */
+    }
     /* v6.9.55: an SMS that just arrived still needs its acknowledgement to reach the network */
     if (sms_arrived_within(SMS_QUIET_MS)) {
         storage_log_debug("SMS", "SMS arrived: power-off waits for its ack");

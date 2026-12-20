@@ -1201,15 +1201,6 @@ void ota_slot_step(int slot)
         }
         due = true;
     }
-    /* v6.9.61: a low battery holds back only a download. The check is one short request on the network
-     * the slot already has, and a weak battery is what the office most needs to see (1922 on 17 Nov:
-     * 4 of 9 checks dropped at 11.5-11.8 V, the health report with them). The limit is 11.0 V (user,
-     * 17 Nov; was 11.8 V): 1922 swings 11.5-13.2 V from slot to slot and would seldom have downloaded. */
-    const bool battery_low = (telem->bat1_volt >= BATTERY_SENSE_FAULT_V && telem->bat1_volt < OTA_MIN_BATTERY_V);
-    if (battery_low && !report && !due) {     /* due: also set by an install report above */
-        ota_log("OTA", "OTA: battery low, not checking for firmware");
-        return;
-    }
     s_slot_boundary = xTaskGetTickCount() + (portTickType)seconds_left_at(t) * configTICK_RATE_HZ;
 
     const srv_choice_t asked = ota_server_into(s_host, sizeof(s_host), &s_port, s_text, sizeof(s_text));
@@ -1219,13 +1210,10 @@ void ota_slot_step(int slot)
      * cover a CTRL file too: the server tells them apart by the CRC. */
     const bool failed = (s_st.phase == 'F' || s_st.phase == 'f');
     /* v6.9.64: w = can it download now, the same test as after an offer below, so the office page can say
-     * why an offered file is not coming instead of "Starting download": 0 ready, b<volts> battery low,
-     * q<n> records still to send */
+     * why an offered file is not coming instead of "Starting download": 0 ready, q<n> records still to send.
+     * 7.07: no battery check (user, 20 Dec 2026; b<volts> from older versions) */
     char wait[16];
-    if (battery_low) {
-        const int bv = (int)(telem->bat1_volt * 100.0f + 0.5f);
-        snprintf(wait, sizeof(wait), "b%d.%02d", bv / 100, bv % 100);
-    } else if (pending != 0) {
+    if (pending != 0) {
         snprintf(wait, sizeof(wait), "q%lu", (unsigned long)pending);
     } else {
         snprintf(wait, sizeof(wait), "0");
@@ -1293,8 +1281,6 @@ void ota_slot_step(int slot)
     } else if (to_flash && size > FW_SLOT_SIZE) {
         /* An office server from before LPC 7.03 offers the card's .hex whatever the unit asks */
         ota_log("OTA", "OTA: no SD card, and the server offered a card file: update the office server");
-    } else if (battery_low) {
-        ota_log("OTA", "OTA: download put off: battery low");
     } else if (pending != 0) {
         snprintf(s_text, sizeof(s_text), "OTA: download put off: %lu record(s) still to send first", (unsigned long)pending);
         ota_log("OTA", s_text);

@@ -59,6 +59,7 @@ long sim7600_last_clock_drift(void); /* v6.9.60: seconds the clock was from the 
 /* Asks the modem whether it's still on the network */
 bool sim7600_still_registered(void);
 void sim7600_power_off(void);
+void sim7600_rail_cut(void);
 
 /* Modem concurrency lock */
 bool sim7600_acquire(uint32_t timeout_ms);

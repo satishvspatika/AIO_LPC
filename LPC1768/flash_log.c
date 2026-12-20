@@ -17,6 +17,7 @@
 #define TYPE_RESUMED    5   /* slot_id = first record it got again */
 #define TYPE_DRAINED    6   /* slot_id = seq up to which nothing is left to resend */
 #define TYPE_STRIKE     7   /* slot_id = queued record the server refused */
+#define TYPE_POWER      8   /* 7.07: slot_id 0: the power went while this board was on; 1: a modem session since held */
 #define MAX_OUTAGE_MARKERS 16
 #define WRITE_TRIES     8
 
@@ -425,6 +426,33 @@ bool flash_log_note_rejected(uint32_t record_seq, int strikes_allowed)
 }
 
 /* A record kept while sending was stopped (VARSHA STOP) has no payload: it was never meant to be sent */
+/* 7.07, low battery: written only when the power was lost, so normal running costs no record space */
+bool flash_log_note_power(bool held)
+{
+    return write_page(TYPE_POWER, held ? 1 : 0, NULL, NULL) != 0;
+}
+
+/* Power losses with no completed modem session since */
+int flash_log_power_losses(void)
+{
+    uint32_t held_at = 0;
+    int lost = 0;
+    for (int pass = 0; pass < 2; pass++) {
+        for (uint32_t i = 0; i < TOTAL_PAGES; i++) {
+            const flash_log_page_t *p = page_at(i);
+            if (p->magic != LOG_MAGIC || p->type != TYPE_POWER || !page_valid(p)) {
+                continue;
+            }
+            if (pass == 0 && p->slot_id == 1 && p->seq > held_at) {
+                held_at = p->seq;
+            } else if (pass == 1 && p->slot_id == 0 && p->seq > held_at) {
+                lost++;
+            }
+        }
+    }
+    return lost;
+}
+
 static bool has_payload(const flash_log_page_t *p)
 {
     return p->payload[0] != '\0' && p->payload[0] != (char)0xFF;

@@ -973,7 +973,7 @@ static void fw_start_waiting_job(void)
     }
 }
 
-/* An update must not run into a slot, or on a weak battery */
+/* An update must not run into a slot */
 static bool fw_safe_to_install(const telemetry_data_t *telemetry)
 {
     const char *t = telemetry->present_time;
@@ -990,16 +990,7 @@ static bool fw_safe_to_install(const telemetry_data_t *telemetry)
             return false;
         }
     }
-    /* Below 2 V the unit could not be running: the battery sense line is broken or unplugged, not the
-     * battery flat (1922, new TWS cable, 0.23 V, 2026-11-09). Blocking would leave no way to install
-     * the fix, so that one is logged and allowed; a real low battery still stops the update. */
-    if (telemetry->bat1_volt < BATTERY_SENSE_FAULT_V) {
-        storage_log_debug("ERROR", "Battery reads below 2 V (sense line?): updating anyway");
-    } else if (telemetry->bat1_volt < OTA_MIN_BATTERY_V) {    /* v6.9.61: 11.0 V, as OTA (was 11.8 V) */
-        fw_show(FW_UI_MESSAGE, "BATTERY LOW", "NOT UPDATING");
-        return false;
-    }
-    return true;
+    return true;    /* 7.07: no battery check (user, 20 Dec 2026): an install cut off goes on, or the old firmware stays */
 }
 
 static void fw_open(void)

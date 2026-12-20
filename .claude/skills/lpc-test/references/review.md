@@ -3,7 +3,8 @@
 1. **Power.** The CTRL's rails: when each goes on and off, and what ends it if the LPC1768 hangs, the link is dead or `$f7` is
    lost. Capacitors and settle times (card 1 s, modem rail 3 s off). Anything still writing when power goes.
 2. **Battery going and coming back.** Brownout during a send, a card write, a flash erase, an update; flat for days and back:
-   CTRL clock and rain total, first slot, records sent after it. No low-battery mode exists: see SKILL.md.
+   CTRL clock and rain total, first slot, records sent after it. Low battery mode (`power_check`, `power_held` in main.c): can it
+   start without a real loss, or stay on with a good battery?
 3. **Restarts.** Crash, stack, stuck task, watchdog on each chip alone and on both. `.noinit` copies on the CTRL, GPREG0-4 on
    the LPC1768. A slot run again must not make a second, different record.
 4. **Tasks and locks.** The two locks without a limit: can what is inside wait on the card, modem or the other lock? Flash

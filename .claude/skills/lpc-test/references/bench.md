@@ -19,7 +19,8 @@ line a slot to `verdict.log` (`ok` or `LOOK`) and what the unit said to `slots.l
 | B5 | `bench/` fault scripts (`fault845.py`, `slotwake845.py`, TEST_FAULTS build keys) | restart times as in `bench/README.md`, rain kept |
 | B6 | Card out for a day, **erase all data or update meanwhile**, card back | nothing already sent is queued again; the card is caught up |
 | B7 | Main update and CTRL update by the office, with and without a card; power cut half way | installed, confirmed, record sent once |
-| B8 | Supply down to the point where the modem browns out, 1 h, then up | what happens is written down: no low-battery mode yet |
+| B8 | Cable off. Battery off and on again 3 times, each time while the modem is on; then leave it 1 h | after the 3rd: records stored, modem off; within the hour one try, then normal, and every record on the server once |
+| B9 | Supply down to the point where the modem browns out, 2 h, then up | one drop-out an hour at most; as B8 afterwards |
 
 A same-version update: target on the station page, "Check for update now", "Send it anyway", "Check for update now". The unit
 takes office commands once an hour, and in the next 4 slots after one. Put back everything changed, and write which tests

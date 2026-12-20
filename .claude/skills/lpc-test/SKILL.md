@@ -103,10 +103,9 @@ Add the test to the project's runner so that it stays. Then report in this form,
 
 - Never add rain, never let a day total fall. The same record twice is acceptable; different data for one slot is not.
 - Commands from the office or SMS must never be able to cut a unit off for good.
-- An update needs a battery over 11.0 V. A damaged or wrong-type file never installs.
-- **Open since 2026-11-09, user to decide:** the LPC has no low-battery mode. A flat battery tries the modem every slot
-  and can restart in a loop (ESP32 units store records with the modem off until the voltage is back). Report it each time
-  until it is decided, then give it lines in `states.tsv`, a host test and a bench test.
+- No battery voltage check on sending, SMS, updates over the air or card updates. Low battery mode goes by real power losses only
+  (`docs/SYSTEM_DESIGN.md` section 9): records kept, modem once an hour, normal again by itself.
+- A damaged or wrong-type file never installs.
 
 ## Not without the user's yes
 

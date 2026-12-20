@@ -69,6 +69,10 @@ bool flash_log_note_rejected(uint32_t record_seq, int strikes_allowed);
 /* How many of the newest records, up to limit, were made with no network */
 int flash_log_no_network_run(int limit);
 
+/* 7.07, low battery: the power went while this board was on (false), or a modem session held since (true) */
+bool flash_log_note_power(bool held);
+int flash_log_power_losses(void);
+
 /* v6.9.62 health report: calls fn for every record held. sendable: it has a payload (a record kept
  * while sending was stopped has none). late: not delivered in its own slot (inside an outage), so
  * queued or sent later. */

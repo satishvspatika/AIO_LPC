@@ -217,6 +217,7 @@ static void vUi_Task(void *pvParameters)
 #define SLOT_MODEM_WAIT_SEC     120 /* How long to wait for SMS/supervisor to free the modem */
 #define SLOT_MODEM_POWER_TRIES  2   /* Modem boot + network registration attempts */
 #define MODEM_RAIL_OFF_SEC      3   /* 3.8V rail held off between those, so a hung modem really restarts */
+#define POWER_LOSSES_SAVING     3   /* Power lost this often with no completed modem session since: low battery mode */
 #define NO_NETWORK_SLOTS_BEFORE_ONE_TRY 4   /* About an hour with no network: one try per slot */
 #define SLOT_SEND_BUDGET_SEC    300 /* No new send starts past this, so bad signal can't drain the battery */
 #define REJECTIONS_ALLOWED      3   /* Separate slots, as a wrong clock can cause one and gets corrected */
@@ -772,6 +773,67 @@ static void __attribute__((noinline)) keep_stopped_record(const telemetry_data_t
     storage_log_debug("SLOT", "Sending stopped: record kept only");
 }
 
+/* 7.07, low battery. A battery too weak for the modem (2 A bursts) drops out with it; the supply recovers, the
+ * unit starts, switches the modem on and drops out again, round and round (1922, 2026-11-08). No voltage is looked at
+ * (user, 20 Dec 2026: no battery check on sending, SMS or updates): only power really lost counts. After
+ * POWER_LOSSES_SAVING in a row the records are kept with the modem off and it is tried once an hour; the first
+ * modem session that ends with the power still there puts everything back to normal, and the backlog follows. */
+static int s_power_losses = 0;          /* In a row, kept in the flash log */
+static bool s_power_saving = false;     /* This wake: no modem for the slot */
+static bool s_power_lost_now = false;   /* This start is itself one after a power loss */
+
+/* POWER_RULE_BEGIN */
+/* The CTRL started because the supply came back (wake B; its reset was a power-on or brown-out) and this board with
+ * it, or only this board's supply dipped (brown-out without a power-on). A CTRL or main restart for any other
+ * reason (update, fault, watchdog) is not one. */
+static bool power_was_lost(char ctrl_wake, int ctrl_reset, uint32_t own_reset)
+{
+    return (ctrl_wake == 'B' && ctrl_reset > 0 && (ctrl_reset & 0x09) != 0 && (own_reset & 0x01) != 0) ||
+           (own_reset & 0x09) == 0x08;
+}
+
+/* K: someone pressed DSP, so the modem works as always */
+static bool power_saving(int losses, char ctrl_wake, bool lost_now, int slot)
+{
+    return losses >= POWER_LOSSES_SAVING && ctrl_wake != 'K' && (lost_now || (slot % 4) != 0);
+}
+/* POWER_RULE_END */
+
+static bool power_saving_now(void)
+{
+    return s_power_saving && !ui_is_operator_touched();
+}
+
+/* Once a start, as soon as the CTRL has said why it woke this board */
+static void __attribute__((noinline)) power_check(int slot)
+{
+    char wake = '?';
+    int ctrl_reset = -1;
+    intermcu_get_845_wake(&wake, &ctrl_reset);
+    s_power_lost_now = power_was_lost(wake, ctrl_reset, s_reset_reason);
+    if (s_power_lost_now) {
+        flash_log_note_power(false);
+    }
+    s_power_losses = flash_log_power_losses();
+    s_power_saving = power_saving(s_power_losses, wake, s_power_lost_now, slot);
+    if (s_power_lost_now && s_power_saving) {
+        storage_log_debug("ERROR", "Power lost again and again: modem once an hour until it holds");
+    }
+    if (power_saving_now() && sim7600_acquire(5000)) {
+        sim7600_rail_cut();
+        sim7600_release();
+    }
+}
+
+/* A modem session is over and the power is still there */
+static void power_held(void)
+{
+    if (s_power_losses > 0 && flash_log_note_power(true)) {
+        s_power_losses = 0;
+        s_power_saving = false;
+    }
+}
+
 static slot_result_t execute_slot_transmission(telemetry_data_t *telem, int *out_attempts, int *out_csq, const char **out_reason)
 {
     char payload[512] = "";
@@ -787,6 +849,20 @@ static slot_result_t execute_slot_transmission(telemetry_data_t *telem, int *out
         *out_reason = "STOPPED_BY_SMS";
         sms_only_session(telem, s_archive_slot_id);
         return SLOT_STOPPED;
+    }
+
+    if (s_power_losses > 1) {
+        /* Stored before the modem comes on, which may take the power with it: the rain of this slot is kept. Not
+         * after a single loss (a battery changed): the record says -113, as the signal is not known yet. */
+        format_slot_payload(payload, sizeof(payload), telem, -113);
+        archive_slot(telem, -113, payload);
+        if (power_saving_now()) {
+            *out_reason = "LOW_BATTERY";
+#if ENABLE_OTA
+            ota_slot_no_network();
+#endif
+            return save_slot_for_retry(telem, payload);
+        }
     }
 
     /* An SMS or the modem supervisor may hold the modem: wait instead of dropping the slot */
@@ -1131,6 +1207,7 @@ static slot_result_t execute_slot_transmission(telemetry_data_t *telem, int *out
         result = save_slot_for_retry(telem, payload);
     }
 
+    power_held();
     sim7600_release();
     return result;
 }
@@ -1846,7 +1923,7 @@ static void __attribute__((noinline)) sms_only_session(const telemetry_data_t *t
 #else
     const bool office = false;
 #endif
-    if (!office && !is_listening_slot(slot)) {
+    if ((!office && !is_listening_slot(slot)) || (s_power_lost_now && power_saving_now())) {
         return;
     }
     bool acquired = false;
@@ -1872,6 +1949,7 @@ static void __attribute__((noinline)) sms_only_session(const telemetry_data_t *t
          * silent): the network's time does. After the window, so the modem has had it by then. */
         sim7600_correct_clock_from_network();
     }
+    power_held();
     sim7600_release();
 }
 
@@ -2156,6 +2234,7 @@ static void vMain_Task(void *pvParameters)
     uint32_t heartbeat_sec = 0;
     uint32_t link_log_sec = 0;
     bool s_gps_time_tried = false;  /* Once a boot: see clock_from_gps */
+    bool power_checked = false;
 
     for (;;) {
         /* LPC845 link health: soon after boot, then every 5 minutes */
@@ -2243,6 +2322,10 @@ static void vMain_Task(void *pvParameters)
             }
         }
         xSemaphoreGive(s_sched_lock);
+        if (!power_checked && ui_is_boot_mode_known()) {
+            power_checked = true;
+            power_check(clock_ok ? slot_of_day(slot_id) : 1);
+        }
         if (run_now) {
             run_slot(&telem, min, sec, slot_id);
         } else if (s_erase_requested) {
@@ -2266,7 +2349,7 @@ static void vModem_Task(void *pvParameters)
 
     for (;;) {
         wd_checkin();
-        if (ui_is_boot_mode_known() && (ui_is_display_active() || s_waiting_for_clock)) {
+        if (ui_is_boot_mode_known() && ((ui_is_display_active() && !power_saving_now()) || s_waiting_for_clock)) {
             sim7600_worker_step();
         }
         vTaskDelay(2000 / portTICK_RATE_MS);

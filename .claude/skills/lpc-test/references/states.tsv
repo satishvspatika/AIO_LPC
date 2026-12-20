@@ -22,3 +22,4 @@ Office does not answer	OFFICE_MISS_FILENAME	OTA_RETRIES	asked less often, again 
 Stuck job (SMS, GPS, test)	s_cancel_requested = true	s_cancel_requested = false	cancelled at 8 min, restart if that fails	review 1
 Modem hung	SLOT_MODEM_POWER_TRIES	MODEM_RAIL_OFF_SEC	its power is held off 3 s between two tries	review 5; bench B3
 Erase asked for	s_erase_requested = 	s_erasing = false	done once, before power-off; no update in that slot	office_cmd_test
+Low battery: power lost again and again	s_power_saving = power_saving\(	flash_log_note_power\(true\)	after 3 losses records are kept with the modem off, one try an hour; the first modem session that holds ends it, the backlog follows; a key gives the modem at once	power_loss_test; bench B8

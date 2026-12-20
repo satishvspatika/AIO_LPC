@@ -474,7 +474,7 @@ held): on its check slots (00:30 and 12:30 + 15 min x (station number mod 8); v6
 at the first slot after an install (to report), and on every slot if the card holds `OTA.NOW` (bench). Never with
 backlog pending, a card fault, firmware on trial, or the battery under 11.8 V (a reading under 2 V is a broken
 sense line and is allowed, as for the SD update). v6.9.61: the check always goes on its slots; only a download
-waits, and only below 11.0 V (`OTA_MIN_BATTERY_V`). The keypad SD update uses the same 11.0 V (was 11.8 V).
+waits, and only below 11.0 V (`OTA_MIN_BATTERY_V`). The keypad SD update uses the same 11.0 V (was 11.8 V). **From 7.07 neither has a battery check** (section 9, Low battery).
 
 **Protocol** (plain HTTP GET, text, one socket kept open; `sim7600_http_get`):
 
@@ -729,6 +729,22 @@ restart-loop power-off, the unit waits for each message to be written (v6.9.10).
 
 ---
 
+### Low battery (7.07, 2026-12-20)
+
+No voltage is looked at anywhere for sending, SMS, updates over the air or updates from the card (user: "dont have battery check";
+`OTA_MIN_BATTERY_V` is gone). What counts is the power really going:
+
+- **Loss:** the CTRL says it started because the supply came back (wake `B`, its reset a power-on or brown-out) and the LPC1768
+  started with it, or the LPC1768 alone saw a brown-out. Each writes one page (`TYPE_POWER`, 0) in the flash log. Normal slots
+  write nothing extra.
+- **From 2 in a row** the slot's record is stored before the modem comes on, so its rain is kept if the power goes again.
+- **From 3 in a row** (no completed modem session between): the modem rail is cut at the start, the record is stored and queued
+  (`LOW_BATTERY` in SLOTS.CSV), and the modem is tried once an hour, never in a start that is itself a loss.
+- **End:** the first modem session that ends with the power still there (`TYPE_POWER`, 1). The stored records follow.
+- A key at the unit gives the modem at once. A stopped unit (VARSHA STOP) keeps its hourly question and listening slots.
+- Works with CTRL v1.18 and v1.19. If the supply dips so far that only the LPC1768 loses its power-on state and the CTRL does
+  not notice, the loss is not seen; the slot then behaves as before 7.07.
+
 ## 10. Test record
 
 All on the bench unit: BIHAR_TRG, station 1923, BSNL SIM, bench power supply (battery readings 13.3-13.4 V; about
@@ -882,7 +898,7 @@ Unit 1922 (KSNDMC_TRG, Airtel IoT SIM) unless noted.
 | RAM | Fixed in v6.9.11: heap in AHB SRAM, about 16.8 KB main RAM free (was 764 B). Confirm on the long run |
 | SMS on 2G can take over a minute | Watch (power) |
 | Bihar SMS number | Closed: 9980945474 stays as the production number (user, 2026-11-09) |
-| No low-battery handling | On hold (user, 2026-11-09): a flat battery tries the modem every slot and can reset in a loop (1922 on 2026-11-08). Skip the modem below a set voltage and keep the records |
+| Low battery | Closed in 7.07 (user, 2026-12-20): see "Low battery" in section 9. Simulated on the computer (`power_loss_test`), not yet run on a unit |
 | Log noise | Fixed in v6.9.14: the SMS poll and socket closes are no longer logged unless a message arrives |
 | Modem task stack | **Fixed in v6.9.15.** v6.9.10 cut it from 768 to 512 words, but `bench/stack_callgraph.py` kept the old limits, so the "200 B spare" reported since was against 768 words: at 512 the worst path (an SMS command reply that fails, restarts a silent modem and syncs the clock) was about 820 B short. 74 words free was measured on 1922 in the safety-wake slot (2026-11-08 16:07). Now 832 words (456 B spare in the worst case), heap 20 KB; the script's limits match the firmware |
 | LPC845 clock set back across a boundary | A server correction of 90 s or more across xx:00/15/30/45 runs that boundary twice: the stored 15-min sample keeps only the second part (CUM_RF stays right). Rare; not fixed |

@@ -83,6 +83,8 @@ python3 $R/scripts/pack_log.py $R/LPC1768 $O/packed > /dev/null
 sed -n '/^#ifdef LOG_PACKED/,/^static void format_log_time/p' $R/LPC1768/storage_log.c | sed '$d' > $O/log_line.inc
 cc $F -I$O -I$O/packed -o $O/lpt $R/LPC1768/tests/log_pack_test.c && $O/lpt | tail -1
 # 7.07: the clock put back over slots already recorded
+sed -n '/POWER_RULE_BEGIN/,/POWER_RULE_END/p' $R/LPC1768/main.c > $O/power_rule.inc
+cc $F -I$O -I$R/LPC1768 -o $O/plt $R/LPC1768/tests/power_loss_test.c && $O/plt | tail -8
 cc $F -I$R/LPC1768 -o $O/sat $R/LPC1768/tests/slot_again_test.c && $O/sat | tail -1
 # CTRL v1.19: the solar charger's line
 sed -n '/^void USART1_IRQHandler/,/^}/p' $R/LPC845/main.c > $O/solar_rx.inc

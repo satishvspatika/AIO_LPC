@@ -505,8 +505,6 @@ int main(void)
     CHECK(strstr(s_last_check, "id=001922&p=") && strstr(s_last_check, "&v=" FIRMWARE_VERSION "&c=11111111&s=0&t=00000000&w=0"));
     CHECK(file_find(OTA_FILE_FILENAME) < 0);
     fresh(); file_set(OTA_NOW_FILENAME, "", 0); CHECK(!step(3)); CHECK(s_check_calls == 1);
-    fresh(); s_battery = 10.8f; CHECK(!step(DAILY + 1)); CHECK(s_get_calls == 0);  /* Ordinary slot, low battery: nothing */
-    fresh(); s_battery = 0.2f; CHECK(!step(DAILY)); CHECK(s_check_calls == 1);     /* Broken sense line: allowed */
     fresh(); s_backlog = 2; CHECK(!step(DAILY)); CHECK(s_check_calls == 1 && s_piece_calls == 0);   /* v6.9.60: report goes */
     fresh(); s_trial = true; CHECK(!step(DAILY)); CHECK(s_get_calls == 0);
     fresh(); s_sd_ok = false; CHECK(!step(DAILY)); CHECK(s_check_calls == 1 && strstr(s_last_check, "&m=f"));  /* LPC 7.03 */
@@ -716,27 +714,13 @@ int main(void)
     s_tick += 900000; set_clock(16, 10); s_health_built = 0;
     CHECK(!step(DAILY + 1)); CHECK(s_check_calls == 2 && s_health_built == 0);
     /* 14. v6.9.61: a low battery holds back only the download; the check and health report still go */
-    fresh(); s_battery = 10.8f; s_server = SRV_OFFER;
-    CHECK(!step(DAILY)); CHECK(s_check_calls == 1 && s_piece_calls == 0 && s_health_sent == 1 && phase() == '?');
-    CHECK(strstr(s_log, "download put off: battery low") && strstr(s_log, "health report sent"));
-    CHECK(strstr(s_last_check, "&w=b10.80"));                   /* v6.9.64: the office is told why */
-    s_battery = 12.4f; s_tick += 900000; set_clock(1, 10);
-    CHECK(step(NIGHT)); CHECK(s_staged == 1);                    /* Good battery at the next check: taken */
-    /* ... a download under way stops on a low battery at an ordinary slot, goes on at the next good one */
-    fresh(); s_server = SRV_OFFER; s_piece_ms = 60000; CHECK(!step(DAILY)); CHECK(phase() == 'D' && s_piece_calls > 0);
-    s_piece_ms = 500; s_battery = 10.8f; s_tick += 900000; set_clock(16, 10);
-    { int before = s_get_calls; CHECK(!step(DAILY + 1)); CHECK(s_get_calls == before && strstr(s_log, "battery low")); }
-    s_battery = 12.4f; s_tick += 900000; set_clock(31, 10);
-    CHECK(step(DAILY + 2)); CHECK(card_has_whole_file());
-    /* ... the install report goes on a low battery */
-    fresh(); s_server = SRV_OFFER; CHECK(step(DAILY)); s_running = s_fw_image_crc; s_server = SRV_NONE;
-    s_battery = 10.8f; s_tick += 900000; set_clock(16, 10);
-    CHECK(!step(DAILY + 1)); CHECK(phase() == '-' && s_check_calls == 2);
-
-    /* ... 11.0 V is the limit (v6.9.61; was 11.8 V): 11.5 V downloads */
-    fresh(); s_battery = 11.5f; s_server = SRV_OFFER; CHECK(step(DAILY)); CHECK(s_staged == 1);
-    fresh(); s_battery = 11.0f; s_server = SRV_OFFER; CHECK(step(DAILY)); CHECK(s_staged == 1);
-    fresh(); s_battery = 10.99f; s_server = SRV_OFFER; CHECK(!step(DAILY)); CHECK(s_piece_calls == 0 && s_health_sent == 1);
+    static const float volts[] = { 0.0f, 0.2f, 3.3f, 8.0f, 10.8f, 11.0f, 12.6f };
+    for (unsigned v = 0; v < sizeof(volts) / sizeof(volts[0]); v++) {
+        fresh(); s_battery = volts[v]; s_server = SRV_OFFER;
+        CHECK(step(DAILY)); CHECK(s_staged == 1 && s_health_sent == 1 && card_has_whole_file());
+        CHECK(strstr(s_last_check, "&w=0"));
+        fresh(); s_battery = volts[v]; CHECK(!step(DAILY + 1)); CHECK(s_get_calls == 0);
+    }
 
     /* 15. v6.9.61: the check slot's record not delivered: the next delivered slot that day asks, with the report */
     fresh(); ota_slot_not_sent(NIGHT, "20261117013102");
