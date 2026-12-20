@@ -1264,7 +1264,9 @@ static int32_t load_last_slot(void)
  * when the card already held that record (FLASHSYN.DAT): a slot run with the card out can't note
  * that it finished, and its record mustn't go to the server twice.
  * 7.07: with no card every delivered record is marked in flash instead, so one with no mark is queued (the same
- * values twice, at worst, for the last record from before the card failed or from an older version). */
+ * values twice, at worst, for the last record from before the card failed or from an older version).
+ * A record marked sent is never queued: a card put back after an erase without it has old files that say
+ * "not finished" (001961, 2026-12-20). */
 static void queue_unfinished_slot(int32_t slot_id)
 {
     const flash_log_page_t *newest = flash_log_newest_record();
@@ -1276,7 +1278,8 @@ static void queue_unfinished_slot(int32_t slot_id)
         if (flash_log_left_unsent(slot_id) == 0) {
             return;
         }
-    } else if (!storage_state_load(LAST_SLOT_FILENAME, line, sizeof(line)) || strlen(line) < 10 ||
+    } else if (flash_log_slot_marked_sent(newest->slot_id) ||
+        !storage_state_load(LAST_SLOT_FILENAME, line, sizeof(line)) || strlen(line) < 10 ||
         newest->slot_id <= (int32_t)atol(line) ||
         !storage_state_load(FLASH_SYNC_FILENAME, line, sizeof(line)) || strlen(line) < 10 ||
         (uint32_t)atol(line) < newest->seq) {
