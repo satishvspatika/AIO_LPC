@@ -27,14 +27,6 @@ Antigravity/RELEASE/LPC/ (the releases)
 
 ## Making a release
 
-1. Raise the versions in the source: `FIRMWARE_VERSION` in `LPC1768/user_config.h`, `FW845_VERSION` in
-   `LPC845/boot/fw845_app.h` (if the CTRL changed), `MIG_VERSION` in `TEST_JIG/migrate/main.c` (if the
-   migration or the CTRL changed).
-2. `PRODUCTION_BUILD` must be 1 in `LPC1768/user_config.h` (the script refuses otherwise). Test units get the debug
-   log by putting an empty `DEBUGLOG.ON` file on their cards; nothing is rebuilt for that.
-3. Write `Antigravity/RELEASE/LPC/<version>/RELEASE_NOTES.md`: what changed, how to install, what to test, known limits.
-4. Commit the source, then run `RELEASE/make_release.sh`. It stops if the notes are missing or any host test
-   fails. `BUILD_INFO.txt` records the commit, and says so if there were uncommitted changes.
-5. Email the zip (it already holds the release notes PDF). Nothing else goes in the email.
-   Subject: `LPC-AIO firmware release <main version> (CTRL <ctrl version>, <MIG version>) for testing`,
-   e.g. `LPC-AIO firmware release v6.9.38 (CTRL v1.12, MIG-1.7) for testing`.
+From 20 Dec 2026 the tool is the `lpc-release` skill: ask Claude for `/lpc-release`, or run `RELEASE/make_release.sh help` for every
+option (only some types, OTA files in the e-mail, and so on). It starts the notes, compiles, tests, fills the folder, and makes
+the PDF, the zip and the text of the e-mail. `RELEASE_NOTES.md` holds what is written by hand; the table of files is written by the tool.
