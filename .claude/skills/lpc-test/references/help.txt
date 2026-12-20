@@ -1,0 +1,20 @@
+LPC (LPC1768 + LPC845) firmware test
+
+  /lpc-test              automatic checks (full), and a review of what changed since the last tested release
+  /lpc-test quick        automatic checks only: 3 station types, about 45 seconds
+  /lpc-test full         before a release: CTRL build, memory use of each task and a code analyser too, about 1 minute;
+                          then the whole code reviewed area by area, and every special state checked for a way out
+  /lpc-test bench        tests on a real unit that you name: 24 hours recorded over the cable, power cut, SIM out, card out, updates, weak battery
+  /lpc-test help         this text
+
+You can add what to look at, in your own words:
+  /lpc-test check the battery handling
+  /lpc-test full, and look hard at mutexes and the modem
+  /lpc-test data <folder with day files>     missing slots, different values for one slot, falling rain totals
+
+The automatic checks: builds, tests on the computer, a scan for locks and endless waits, keys in git.
+The project's source is not changed by them. Last line: PASS or FAIL.
+
+By hand, from the AIO_LPC folder:
+  bash .claude/skills/lpc-test/scripts/test_all.sh quick|full
+  python3 .claude/skills/lpc-test/scripts/data_check.py <file or folder>

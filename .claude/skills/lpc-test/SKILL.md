@@ -15,6 +15,8 @@ sending two different values for one slot, and without draining the battery.
 
 | Asked for | Do |
 |---|---|
+| "help" | Show `references/help.txt` as it is, and run nothing |
+| "data" and a file or folder | `scripts/data_check.py` on it, and explain what it found |
 | "quick", or after a small change | Step 1 with `quick` |
 | nothing said, "test the firmware" | Steps 1, 2 (changed code only) and 5 |
 | "full", "before a release" | Steps 1 to 5; step 4 only if a test unit is there |

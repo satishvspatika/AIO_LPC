@@ -3,6 +3,7 @@
 #   quick  3 builds, host tests, code scan, keys      full  CTRL build, static analyser and worst-case stacks too
 # Nothing in the project is changed: copies are built in $AIO_LPC_TEST (default ~/.cache/aio_lpc_test, keyed images: never commit).
 MODE=${1:-full}; HERE=$(cd "$(dirname "$0")" && pwd -P); SK=$(dirname "$HERE"); P=$(cd "$SK/../../.." && pwd)
+case $MODE in quick|full) ;; *) cat "$SK/references/help.txt"; exit 0;; esac
 O=${AIO_LPC_TEST:-$HOME/.cache/aio_lpc_test}; mkdir -p "$O/log"; chmod 700 "$O"; mkdir "$O/running" 2>/dev/null || { echo "another run is going (or was cut off: remove $O/running)"; exit 2; }
 trap 'rmdir "$O/running"' EXIT; trap 'kill $(jobs -p) 2>/dev/null; exit 130' INT TERM
 rm -f "$O"/log/*; T0=$(date +%s); GCC=$P/tools/arm-toolchain/bin/arm-none-eabi
