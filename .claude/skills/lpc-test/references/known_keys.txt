@@ -1,0 +1,5 @@
+# <name in secrets.h> <file>: in git since before this check (2026-12-20). An open item for the user, not a clean bill.
+SEC_KS_TWS LPC1768/Debug/LPC1768_AIO.axf
+SEC_KS_TWS LPC1768/Debug/LPC1768_AIO.bin
+SEC_KS_TWS LPC1768/telemetry_formatter.c
+SEC_KS_TWS LPC1768/tests/sms_cmd_test.c

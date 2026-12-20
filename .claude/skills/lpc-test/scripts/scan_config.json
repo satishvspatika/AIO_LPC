@@ -1,0 +1,6 @@
+{"sources": ["LPC1768/*.c", "LPC1768/boot/*.c", "LPC845/main.c", "LPC845/boot/*.c"], "skip": ["wdt.c"],
+ "take": "\\b(?:xSemaphoreTake\\s*\\(\\s*(\\w+)|(fs)_lock\\s*\\()", "give": "\\b(?:xSemaphoreGive\\s*\\(\\s*(\\w+)|(fs)_unlock\\s*\\()",
+ "lock_functions": ["fs_lock", "fs_unlock"],
+ "restart": "\\b(NVIC_SystemReset|hal_power_sleep_system)\\s*\\(",
+ "kept": ["\\b(GPREG[0-4])\\b", "\\bp\\.(\\w+)\\s*=[^=]"],
+ "kept_files": ["\"([A-Z0-9]+\\.(?:DAT|TXT|CSV|ON|OLD|NOW))\""]}

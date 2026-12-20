@@ -1,0 +1,9 @@
+# 2026-12-20: first baseline: lock and wait flags read one by one, text and restart places known, not each proven
+# Every value kept over restarts. A new one needs a line in states.tsv if it can change what the unit does.
+file BACKLOG.DAT
+file TESTCUT.TXT
+var GPREG0
+var GPREG1
+var GPREG2
+var GPREG3
+var GPREG4

@@ -1,0 +1,24 @@
+# Every special state this firmware can be in, and what ends it. robust_scan.py checks that both code patterns exist.
+# state <TAB> way in (regex, " && " joins several) <TAB> way out (regex) <TAB> what brings the unit back <TAB> covered by
+Stopped by the office or SMS	r\.sending_stopped = stop	SMS_CMD_RESUME	RESUME by SMS or office; a stopped unit still asks the office once an hour; records kept	office_cmd_test, sms_cmd_test
+No network	NO_NETWORK_SLOTS_BEFORE_ONE_TRY	flash_log_no_network_run	one try a slot after an hour; a delivery ends it; records queued	backlog_test; bench B4
+Outage: records not delivered	TYPE_OUTAGE	flash_log_adopt_undelivered	marked in flash, queued and sent when the network is back, with or without a card	backlog_test, slot_again_test
+Record stored, send cut off	queue_unfinished_slot	flash_log_left_unsent && flash_log_slot_marked_sent	the next slot queues it, once	slot_again_test; bench B2
+Record the server will not take	TYPE_STRIKE	NO_ANSWER_STRIKES	set aside after 3 refusals (8 without an answer); the rest goes on	backlog_test
+SD card missing, full or failing	s_card_full = 	sync_flash_records_to_sd	flash carries on alone; the card is tried again each slot and caught up, 96 records a slot	slot_again_test; bench B6
+Restarting again and again	s_restart_loop = 	GPREG4 = 0	from the 3rd in a row: off until the next slot; a finished slot ends it	bench B5
+A task stops answering	STUCK_MAGIC	NVIC_SystemReset	logged, then restart (30 to 360 s by task)	bench B5
+Everything stops	WD_RUN_TICKS	WDFEED	60 s hardware watchdog	bench B5
+Unattended and still on	UNATTENDED_MAX_ON_SEC	hal_power_sleep_system	off at 13:40 after the slot; the CTRL cuts the power at 11 min without a heartbeat	review 1
+No valid time at the slot	s_waiting_for_clock = true	s_waiting_for_clock = false && SLOT_CLOCK_WAIT_SEC	gives up after 3 min; the slot is filled later	time_set_rain_test
+CTRL clock chip silent	soft_clock_secs	rtc_i2c_recover\(	the CTRL keeps time itself until the chip answers	rtc_check_test
+CTRL restarted	s_845_total_restored	rain_return_check	day total returned and checked; CUM_RF never falls	rain_return_test
+CTRL silent	LINK_CHECK_SEC	GAP_MAX_SLOTS	no record is made up; slots filled from its 3 days of samples later	frame_compat_test; bench B5
+Firmware on trial	OTA_DELIVER_SLOTS	OTA_TRIAL_MAX_SLOTS	a delivered record keeps it; 8 slots on the network without one, or 20 h: the old one comes back	ota_test
+Update download cut off	OTA_STOP_BEFORE_SLOT_S	OTA_MAX_REFETCH	goes on from where it stopped; a damaged file is fetched again 3 times at most	ota_test
+4G does not work here	datafail4	probe_backoff && NET_PROBE_EVERY	2G first; 4G looked for again every 4 to 16 h	net_policy_test
+2G kept in flash (no card)	flash_nvram_set_use_2g\(	net_policy_no_file	4G checked twice a day, every 4th slot in an outage, and when the SIM changes	net_policy_test
+Office does not answer	OFFICE_MISS_FILENAME	OTA_RETRIES	asked less often, again after an answer	hourly_test
+Stuck job (SMS, GPS, test)	s_cancel_requested = true	s_cancel_requested = false	cancelled at 8 min, restart if that fails	review 1
+Modem hung	SLOT_MODEM_POWER_TRIES	MODEM_RAIL_OFF_SEC	its power is held off 3 s between two tries	review 5; bench B3
+Erase asked for	s_erase_requested = 	s_erasing = false	done once, before power-off; no update in that slot	office_cmd_test

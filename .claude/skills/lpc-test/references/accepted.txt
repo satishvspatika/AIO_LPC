@@ -1,0 +1,69 @@
+# 2026-12-20: first baseline: lock and wait flags read one by one, text and restart places known, not each proven
+# Known when accepted, not proven right. kind, file, function, line
+LOOP-EVER	LPC1768/boot/boot_main.c	Reset_Handler	for (;;) {
+LOOP-EVER	LPC1768/boot/boot_main.c	jump_to_app	for (;;) {
+LOOP-EVER	LPC1768/boot/boot_main.c	main	for (;;) {
+LOOP-EVER	LPC1768/cr_startup_lpc17.c	BusFault_Handler	while(1)
+LOOP-EVER	LPC1768/cr_startup_lpc17.c	DebugMon_Handler	while(1)
+LOOP-EVER	LPC1768/cr_startup_lpc17.c	HardFault_Handler	while(1)
+LOOP-EVER	LPC1768/cr_startup_lpc17.c	IntDefaultHandler	while(1)
+LOOP-EVER	LPC1768/cr_startup_lpc17.c	MemManage_Handler	while(1)
+LOOP-EVER	LPC1768/cr_startup_lpc17.c	NMI_Handler	while(1)
+LOOP-EVER	LPC1768/cr_startup_lpc17.c	PendSV_Handler	while(1)
+LOOP-EVER	LPC1768/cr_startup_lpc17.c	Reset_Handler	while (1) {
+LOOP-EVER	LPC1768/cr_startup_lpc17.c	SVCall_Handler	while(1)
+LOOP-EVER	LPC1768/cr_startup_lpc17.c	SysTick_Handler	while(1)
+LOOP-EVER	LPC1768/cr_startup_lpc17.c	UsageFault_Handler	while(1)
+LOOP-EVER	LPC1768/main.c	main	for (;;);
+LOOP-EVER	LPC1768/ui_display.c	ui_display_task_step	for (;;) {
+LOOP-EVER	LPC845/boot/boot_main.c	Reset_Handler	for (;;) {
+LOOP-EVER	LPC845/boot/boot_main.c	jump_to_app	for (;;) {
+LOOP-EVER	LPC845/boot/boot_main.c	main	for (;;) {
+LOOP-EVER	LPC845/main.c	main	while (1)
+RESTART	LPC1768/boot/boot_main.c	Fault_Handler	NVIC_SystemReset();
+RESTART	LPC1768/boot/boot_main.c	main	NVIC_SystemReset();
+RESTART	LPC1768/ctrl_isp.c	ctrl_isp_boot_check	NVIC_SystemReset();
+RESTART	LPC1768/flash_nvram.c	iap_write_sector1_pages	hal_power_sleep_system(); /* $f7: the LPC845 cuts this chip's rail */
+RESTART	LPC1768/fw_app.c	fw_app_watchdog_step	NVIC_SystemReset();
+RESTART	LPC1768/main.c	hard_fault_capture	NVIC_SystemReset();
+RESTART	LPC1768/main.c	sync_flash_records_to_sd	hal_power_sleep_system();
+RESTART	LPC1768/main.c	vApplicationStackOverflowHook	NVIC_SystemReset();
+RESTART	LPC1768/main.c	vMain_Task	hal_power_sleep_system();
+RESTART	LPC1768/ota.c	ota_install	NVIC_SystemReset();
+RESTART	LPC1768/ota.c	ota_install_ctrl	NVIC_SystemReset();
+RESTART	LPC1768/ota.c	ota_install_flash	NVIC_SystemReset();
+RESTART	LPC1768/ota.c	ota_slot_begin	NVIC_SystemReset();
+RESTART	LPC1768/ui_display.c	fw_restart_for_install	NVIC_SystemReset();
+RESTART	LPC1768/ui_display.c	ui_display_task_step	NVIC_SystemReset();
+RESTART	LPC1768/ui_display.c	ui_display_task_step	NVIC_SystemReset();
+RESTART	LPC1768/ui_display.c	ui_display_task_step	hal_power_sleep_system();
+RESTART	LPC1768/ui_display.c	ui_enter_sleep	NVIC_SystemReset();
+RESTART	LPC1768/ui_display.c	ui_enter_sleep	NVIC_SystemReset();
+RESTART	LPC1768/ui_display.c	ui_enter_sleep	NVIC_SystemReset();
+RESTART	LPC1768/ui_display.c	ui_enter_sleep	hal_power_sleep_system();
+RESTART	LPC1768/ui_display.c	ui_enter_sleep	hal_power_sleep_system(); /* Sends $f7;\012 */
+RESTART	LPC1768/ui_display.c	vFwUpdate_Task	NVIC_SystemReset();
+RESTART	LPC845/boot/boot_main.c	Fault_Handler	NVIC_SystemReset();
+RESTART	LPC845/boot/boot_main.c	main	NVIC_SystemReset();
+RESTART	LPC845/main.c	HardFault_Handler	NVIC_SystemReset();
+RESTART	LPC845/main.c	decode_command	NVIC_SystemReset();
+RESTART	LPC845/main.c	stack_guard_check	NVIC_SystemReset();
+SPIN	LPC1768/ctrl_isp.c	hal_delay_ms	while ((hal_ms() - start) < ms) {
+SPIN	LPC845/main.c	read_adc2_values	while (!ADC_GetChannelConversionResult(ADC_BASE, ADC_SAMPLE_CHANNEL_NUMBER8, &adcResultInfoStruct))
+SPIN	LPC845/main.c	read_adc3_values	while (!ADC_GetChannelConversionResult(ADC_BASE, ADC_SAMPLE_CHANNEL_NUMBER9, &adcResultInfoStruct))
+TEXT	LPC1768/ctrl_isp.c	isp_enter	strcat(cmd, "\r\n");
+TEXT	LPC1768/flash_log.c	write_page	strcpy(page.payload, payload);
+TEXT	LPC1768/health.c	health_scan_row	strcpy(s->last_slot, slot);
+TEXT	LPC1768/main.c	archive_slot	strcpy(payload, newest->payload);
+TEXT	LPC1768/main.c	execute_slot_transmission	strcpy(s_server2_copy, payload);
+TEXT	LPC1768/sim7600_driver.c	change_run	strcpy(r.numbers[free_at], num);
+TEXT	LPC845/main.c	decode_command	strcpy(gc_xmit_buf, reply);
+TEXT	LPC845/main.c	main	sprintf(&gc_xmit_buf[frame_len - 1], ",%02X;", frame_xor);
+TEXT	LPC845/main.c	main	sprintf(gc_xmit_buf, "$C%02d%02d%02d%02d%02d%02d%02d,%04d,%04d,%04d;",
+TEXT	LPC845/main.c	main	sprintf(gc_xmit_buf, "$D%02d%02d%02d%02d%02d%02d%02d,%02d%02d%02d%02d%02d%02d%02d,%04d,%04d,%d,%d,%d,%d,%d,%d,
+TEXT	LPC845/main.c	main	sprintf(gc_xmit_buf, "$G%c,%02d%02d%02d%02d%02d%02d%02d,%02d%02d%02d%02d%02d%02d%02d,%d,%d,%d,%d,%d,%d,%d,%d;"
+TEXT	LPC845/main.c	main	sprintf(gc_xmit_buf, "$G%c,%02d%02d%02d%02d%02d%02d%02d,%02d%02d%02d%02d%02d%02d%02d;",
+TEXT	LPC845/main.c	main	sprintf(gc_xmit_buf, "$G%c,%02d%02d%02d%02d%02d%02d%02d,%02d%02d%02d%02d%02d%02d%02d;",
+WAIT-EVER	LPC1768/main.c	clock_set_by_hand	xSemaphoreTake(s_sched_lock, portMAX_DELAY);
+WAIT-EVER	LPC1768/main.c	vMain_Task	xSemaphoreTake(s_sched_lock, portMAX_DELAY); /* Released before a slot runs */
+WAIT-EVER	LPC1768/storage_log.c	fs_lock	xSemaphoreTake(s_fs_mutex, portMAX_DELAY);
