@@ -56,6 +56,7 @@ static bool s_last_check_command = false;
 static void send_raw(const char *cmd);
 static void clear_rx(void);
 static bool wait_response(const char *expected, uint32_t timeout_ms, char *out_capture, size_t cap_size);
+static bool ask(const char *cmd, const char *expected, uint32_t timeout_ms);
 static bool set_pdp_contexts(const char *apn);
 
 static bool set_rat_mode(const char *rat_cmd)
@@ -64,9 +65,7 @@ static bool set_rat_mode(const char *rat_cmd)
         if (t) {
             vTaskDelay(1000 / portTICK_RATE_MS);
         }
-        clear_rx();
-        send_raw(rat_cmd);
-        if (wait_response("OK", 1000, NULL, 0)) {
+        if (ask(rat_cmd, "OK", 1000)) {
             return true;
         }
     }
@@ -481,6 +480,14 @@ static bool wait_response(const char *expected, uint32_t timeout_ms, char *out_c
     return false;
 }
 
+/* One command and its answer, from an empty buffer */
+static bool __attribute__((noinline)) ask(const char *cmd, const char *expected, uint32_t timeout_ms)
+{
+    clear_rx();
+    send_raw(cmd);
+    return wait_response(expected, timeout_ms, NULL, 0);
+}
+
 /* Socket 0 is closed before every connect and after every send, open or not: "+CIPCLOSE: 0,4 ERROR"
  * (not open) is the usual answer and means nothing */
 static void close_socket_quiet(uint32_t wait_ms)
@@ -858,17 +865,13 @@ bool sim7600_power_on(void)
 
     /* 3. Probe if modem is already running. One still booting from its rail is waited for
      * (MODEM_BOOT_WAIT_SEC), not pulsed. */
-    clear_rx();
-    send_raw("AT\r\n");
-    bool modem_ready = wait_response("OK", 500, NULL, 0);
+    bool modem_ready = ask("AT\r\n", "OK", 500);
     if (!modem_ready && modem_rail_age_sec() < MODEM_BOOT_WAIT_SEC) {
         report_progress("MODEM BOOTING...");
         while (!modem_ready && modem_rail_age_sec() < MODEM_BOOT_WAIT_SEC) {
             if (sim7600_is_cancel_requested()) return false;
             delay_ms(200);
-            clear_rx();
-            send_raw("AT\r\n");
-            modem_ready = wait_response("OK", 800, NULL, 0);
+            modem_ready = ask("AT\r\n", "OK", 800);
         }
     }
     if (modem_ready) {
@@ -966,9 +969,7 @@ bool sim7600_power_on(void)
 
         /* Still nothing: no SIM can register, so don't spend the battery trying */
         for (int i = 0; i < 5 && !sim_ready; i++) {
-            clear_rx();
-            send_raw("AT+CPIN?\r\n");
-            sim_ready = wait_response("+CPIN: READY", 1000, NULL, 0);
+            sim_ready = ask("AT+CPIN?\r\n", "+CPIN: READY", 1000);
             if (!sim_ready) {
                 delay_ms(1000);
             }
@@ -1262,9 +1263,7 @@ void sim7600_power_off(void)
     clear_rx();
     close_socket_quiet(500);
 
-    clear_rx();
-    send_raw("AT+NETCLOSE\r\n");
-    wait_response("OK", 500, NULL, 0);
+    ask("AT+NETCLOSE\r\n", "OK", 500);
 
     /* Build 20: the modem keeps its radio mode over power-off. Left in automatic mode (SMS listening,
      * LCD-on sessions), it starts the next slot in that mode and is switched to 4G-only about 23 s
@@ -1274,9 +1273,7 @@ void sim7600_power_off(void)
     if (was_answering && s_radio_mode_auto) {
         net_policy_t peek = s_net;
         const bool to_4g = (peek.primary == 0) || net_policy_plan(&peek).search_4g;
-        clear_rx();
-        send_raw(to_4g ? "AT+CNMP=38\r\n" : "AT+CNMP=13\r\n");
-        const bool taken = wait_response("OK", 1000, NULL, 0);
+        const bool taken = ask(to_4g ? "AT+CNMP=38\r\n" : "AT+CNMP=13\r\n", "OK", 1000);
         storage_log_debug("MODEM", !taken ? "Radio mode not set back before power-off (no OK)"
                                    : (to_4g ? "Radio mode set back to 4G-only for the next power-on"
                                             : "Radio mode set back to 2G-only for the next power-on"));
@@ -1284,9 +1281,7 @@ void sim7600_power_off(void)
     }
 
     /* Software Power Off: AT+CPOF */
-    clear_rx();
-    send_raw("AT+CPOF\r\n");
-    bool cpof_ok = wait_response("OK", 3000, NULL, 0) || wait_response("MS OFF", 1000, NULL, 0);
+    bool cpof_ok = ask("AT+CPOF\r\n", "OK", 3000) || wait_response("MS OFF", 1000, NULL, 0);
 
     /* Hardware fallback: pulse PWRKEY (P0.1) LOW for 2.5s if AT+CPOF failed */
     if (!cpof_ok) {
@@ -1332,9 +1327,7 @@ void sim7600_worker_step(void)
 
             /* Check if already responsive; if not, pulse PWRKEY LOW for 500ms. Not while it may
              * still be booting from its rail (build 12): it is asked again next step instead. */
-            clear_rx();
-            send_raw("AT\r\n");
-            if (!wait_response("OK", 400, NULL, 0)) {
+            if (!ask("AT\r\n", "OK", 400)) {
                 if (modem_rail_age_sec() < MODEM_BOOT_WAIT_SEC) {
                     break;      /* Still UNINIT: probed again next step */
                 }
@@ -1347,9 +1340,7 @@ void sim7600_worker_step(void)
             break;
 
         case MODEM_ST_PROBING:
-            clear_rx();
-            send_raw("AT\r\n");
-            if (wait_response("OK", 400, NULL, 0) || wait_response("RDY", 200, NULL, 0)) {
+            if (ask("AT\r\n", "OK", 400) || wait_response("RDY", 200, NULL, 0)) {
                 storage_log_debug("MODEM", "SIM7600 responsive to AT probes");
                 s_worker_state = MODEM_ST_CONFIGURING;
             }
@@ -1395,15 +1386,11 @@ void sim7600_worker_step(void)
             s_active_apn = apn;
             s_bearer_ready = false;
             snprintf(apn_cmd, sizeof(apn_cmd), "AT+CGDCONT=1,\"IP\",\"%s\"\r\n", apn);
-            clear_rx();
-            send_raw(apn_cmd);
-            wait_response("OK", 1500, NULL, 0);
+            ask(apn_cmd, "OK", 1500);
 
             char sock_cmd[64];
             snprintf(sock_cmd, sizeof(sock_cmd), "AT+CGSOCKCONT=1,\"IP\",\"%s\"\r\n", apn);
-            clear_rx();
-            send_raw(sock_cmd);
-            wait_response("OK", 1500, NULL, 0);
+            ask(sock_cmd, "OK", 1500);
 
             send_raw("AT+CSOCKSETPN=1\r\n");
             wait_response("OK", 1000, NULL, 0);
@@ -1572,36 +1559,24 @@ static bool __attribute__((noinline)) set_pdp_contexts(const char *apn)
 
     /* The ESP32 blanks these side channels. CID 5 came from older firmware here: delete it. */
     if (!listed || strstr(list, "+CGDCONT: 5,")) {
-        clear_rx();
-        send_raw("AT+CGDCONT=5\r\n");
-        wait_response("OK", 1000, NULL, 0);
+        ask("AT+CGDCONT=5\r\n", "OK", 1000);
     }
     if (!listed || !strstr(list, "+CGDCONT: 8,\"IP\",\"\"")) {
-        clear_rx();
-        send_raw("AT+CGDCONT=8,\"IP\",\"\"\r\n");
-        wait_response("OK", 1000, NULL, 0);
+        ask("AT+CGDCONT=8,\"IP\",\"\"\r\n", "OK", 1000);
     }
     if (!listed || !strstr(list, "+CGDCONT: 9,\"IP\",\"\"")) {
-        clear_rx();
-        send_raw("AT+CGDCONT=9,\"IP\",\"\"\r\n");
-        wait_response("OK", 1000, NULL, 0);
+        ask("AT+CGDCONT=9,\"IP\",\"\"\r\n", "OK", 1000);
     }
     snprintf(cmd, sizeof(cmd), "+CGDCONT: 1,\"%s\",\"%s\"", pdp_type, apn);
     if (!listed || !strstr(list, cmd)) {
         snprintf(cmd, sizeof(cmd), "AT+CGDCONT=1,\"%s\",\"%s\"\r\n", pdp_type, apn);
-        clear_rx();
-        send_raw(cmd);
-        wait_response("OK", 3000, NULL, 0);
+        ask(cmd, "OK", 3000);
         wrote_cid1 = true;
     }
 
     snprintf(cmd, sizeof(cmd), "AT+CGSOCKCONT=1,\"%s\",\"%s\"\r\n", pdp_type, apn);
-    clear_rx();
-    send_raw(cmd);
-    wait_response("OK", 2000, NULL, 0);
-    clear_rx();
-    send_raw("AT+CSOCKSETPN=1\r\n");
-    wait_response("OK", 1000, NULL, 0);
+    ask(cmd, "OK", 2000);
+    ask("AT+CSOCKSETPN=1\r\n", "OK", 1000);
     s_pdp_set_apn = apn;
     return wrote_cid1;
 }
@@ -1640,9 +1615,7 @@ static bool __attribute__((noinline)) activate_apn(const char *apn)
         if (!active && attempt == 0) {
             const portTickType refused = xTaskGetTickCount();
             const bool quick_refusal = (refused - asked) < (5000 / portTICK_RATE_MS);
-            clear_rx();
-            send_raw("AT+CGATT=1\r\n");
-            wait_response("OK", 3000, NULL, 0);
+            ask("AT+CGATT=1\r\n", "OK", 3000);
             delay_ms(1500);
             while (quick_refusal && (xTaskGetTickCount() - refused) < (CGACT_RETRY_GAP_MS / portTICK_RATE_MS)) {
                 delay_ms(250);
@@ -1683,23 +1656,15 @@ static bool __attribute__((noinline)) reattach_on_apn(const char *apn)
     char cmd[64];
     char reg[64];
 
-    clear_rx();
-    send_raw("AT+NETCLOSE\r\n");
-    wait_response("+NETCLOSE", 3000, NULL, 0);
+    ask("AT+NETCLOSE\r\n", "+NETCLOSE", 3000);
 
-    clear_rx();
-    send_raw("AT+CFUN=4\r\n");
-    wait_response("OK", 5000, NULL, 0);
+    ask("AT+CFUN=4\r\n", "OK", 5000);
     delay_ms(1000);
 
     snprintf(cmd, sizeof(cmd), "AT+CGDCONT=1,\"%s\",\"%s\"\r\n", (strcmp(apn, "jionet") == 0) ? "IPV4V6" : "IP", apn);
-    clear_rx();
-    send_raw(cmd);
-    wait_response("OK", 3000, NULL, 0);
+    ask(cmd, "OK", 3000);
 
-    clear_rx();
-    send_raw("AT+CFUN=1\r\n");
-    wait_response("OK", 5000, NULL, 0);
+    ask("AT+CFUN=1\r\n", "OK", 5000);
 
     s_active_apn = apn;
     s_bearer_ready = false;
@@ -1769,13 +1734,9 @@ static void __attribute__((noinline)) ensure_bearer(void)
     if (!s_bearer_ready && primary[0]) {
         storage_log_debug("APN", "All APNs failed: resetting with AT+CGATT");
         reattach_on_apn(primary);
-        clear_rx();
-        send_raw("AT+CGATT=0\r\n");
-        wait_response("OK", 5000, NULL, 0);
+        ask("AT+CGATT=0\r\n", "OK", 5000);
         delay_ms(1000);
-        clear_rx();
-        send_raw("AT+CGATT=1\r\n");
-        wait_response("OK", 5000, NULL, 0);
+        ask("AT+CGATT=1\r\n", "OK", 5000);
         delay_ms(2000);
         s_bearer_ready = activate_apn(primary);
     }
@@ -1881,6 +1842,158 @@ static void radio_quiet(void)
     }
 }
 
+/* CHECKED_SEND_BEGIN */
+/* 7.07: a record is read back from the modem before it goes out. The serial line to the modem has no check, and on 2G
+ * its transmit bursts damaged characters on it (1961, 19 Dec 2026). AT+CIPSEND with no length: the modem repeats what
+ * it was given (ATE1) and holds it; Ctrl+Z sends it, ESC throws it away (tried on 1961, 21 Dec 2026: 26 of 26).
+ * Nothing here may hold a record back for good: a modem that repeats nothing, or repeats it changed in the same way
+ * twice (its manner, not damage), is sent to in the ordinary way. Real damage differs each time: after two whole
+ * tries the request goes in short pieces, which fit between two bursts. Costs about 0.1 s a record. */
+#define CHECK_PIECE         20      /* Characters: 1.7 ms; the line is clean for 4 ms between two bursts */
+#define CHECK_PIECE_TRIES   8
+enum { GIVE_SAME, GIVE_DIFFERS, GIVE_NO_PROMPT, GIVE_LOST };
+enum { CHECKED_SENT, CHECKED_ORDINARY, CHECKED_FAILED };
+static bool s_echo_useless = false;     /* This modem's answers cannot be compared: until the power goes off */
+static bool s_wire_damaged = false;     /* This record was seen damaged and could not be sent */
+
+/* In what came since clear_rx(), which is left where it is */
+static bool __attribute__((noinline)) rx_holds(const char *what)
+{
+    const uint16_t have = s_rx_head, n = (uint16_t)strlen(what);
+    for (uint16_t i = 0; i + n <= have; i++) {
+        if (memcmp(&s_rx_buf[i], what, n) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* GIVE_SAME: the modem holds exactly this. GIVE_DIFFERS: it held something else, thrown away. */
+static int __attribute__((noinline)) give_piece(const char *data, uint16_t len, uint32_t *echo)
+{
+    bool cut, gone = false;
+    *echo = 0;
+    clear_rx();
+    send_raw("AT+CIPSEND=0,\r");      /* No line feed: it could be taken as the first character of the data */
+    if (!wait_response(">", 5000, NULL, 0)) {
+        send_raw("\x1b\r\n");      /* If only the '>' was damaged, the modem waits for data */
+        delay_ms(200);
+        return GIVE_NO_PROMPT;
+    }
+    clear_rx();
+    UART_Send(UART_MODEM, (uint8_t *)data, len, BLOCKING);
+    for (int ms = 0; s_rx_head < len && ms < 300; ms += 10) {
+        delay_ms(10);
+    }
+    if (s_rx_head == len && memcmp(s_rx_buf, data, len) == 0) {
+        return GIVE_SAME;
+    }
+    delay_ms(200);
+    for (uint16_t i = 0; i < s_rx_head; i++) {
+        *echo = *echo * 33 + (uint8_t)s_rx_buf[i] + 1;
+    }
+    /* A ':' that lost a bit is a Ctrl+Z or an ESC: the modem took it as the end */
+    cut = rx_holds("\nOK") || rx_holds("\nERROR") || rx_holds("+CIPSEND:");
+    for (int i = 0; i < 3 && !gone; i++) {
+        clear_rx();
+        send_raw("\x1b");
+        gone = wait_response("ERROR", 1000, NULL, 0);
+    }
+    return (gone && !cut) ? GIVE_DIFFERS : GIVE_LOST;
+}
+
+static void __attribute__((noinline)) send_held(void)
+{
+    s_wire_damaged = false;
+    s_post_unanswered = true;
+    for (int i = 0; i < 2; i++) {       /* Again if nothing came of it: the Ctrl+Z itself was damaged */
+        clear_rx();
+        send_raw("\x1a");
+        for (int ms = 0; ms < 3000; ms += 10) {
+            if (rx_holds("\nOK") || rx_holds("+CIPSEND:") || rx_holds("+IP") || rx_holds("ERROR")) {
+                return;
+            }
+            delay_ms(10);
+        }
+    }
+}
+
+/* A part of a request that went out before a failure is no record: the server never gets its Content-Length */
+static int __attribute__((noinline)) send_checked(const char *req, uint16_t len)
+{
+    uint32_t echo[2];
+    bool damaged = false;
+    int r = GIVE_NO_PROMPT;
+
+    clear_rx();
+    send_raw("ATE1\r\n");
+    wait_response("OK", 1000, NULL, 0);     /* Not taken: nothing is repeated, seen below */
+    storage_log_debug("MODEM_TX", req);
+    for (int i = 0; i < 2; i++) {
+        r = give_piece(req, len, &echo[i]);
+        if (r == GIVE_SAME) {
+            send_held();
+            return CHECKED_SENT;
+        }
+        if (r == GIVE_NO_PROMPT) {          /* Refused, or the command itself was damaged */
+            continue;
+        }
+        if (r == GIVE_LOST) {
+            goto failed;
+        }
+        damaged = true;
+        if (echo[i] == 0 || (i == 1 && echo[0] == echo[1])) {
+            storage_log_debug("TCP", "Modem's echo can't be compared: sent unchecked");
+            s_echo_useless = true;
+            return CHECKED_ORDINARY;
+        }
+        storage_log_debug("ERROR", "Record damaged on the way to the modem: not sent, given again");
+        delay_ms(500);
+    }
+    if (!damaged) {
+        return CHECKED_ORDINARY;
+    }
+    for (uint16_t at = 0; at < len; at += CHECK_PIECE) {
+        const bool last = at + CHECK_PIECE >= len;
+        for (int i = 0; i < CHECK_PIECE_TRIES; i++) {
+            r = give_piece(req + at, last ? (uint16_t)(len - at) : CHECK_PIECE, &echo[0]);
+            if (r == GIVE_SAME || r == GIVE_LOST) {
+                break;
+            }
+        }
+        if (r != GIVE_SAME) {
+            goto failed;
+        }
+        if (last) {
+            send_held();
+            return CHECKED_SENT;
+        }
+        clear_rx();
+        send_raw("\x1a");
+        if (!wait_response("+CIPSEND:", 5000, NULL, 0)) {
+            goto failed;
+        }
+    }
+failed:
+    storage_log_debug("ERROR", "Record not given to the modem undamaged: kept");
+    s_wire_damaged = true;
+    return CHECKED_FAILED;
+}
+
+static void __attribute__((noinline)) echo_off(void)
+{
+    s_log_quiet = true;
+    for (int i = 0; i < 3; i++) {
+        clear_rx();
+        send_raw("ATE0\r\n");
+        if (wait_response("OK", 500, NULL, 0)) {
+            break;
+        }
+    }
+    s_log_quiet = false;
+}
+/* CHECKED_SEND_END */
+
 static bool __attribute__((noinline)) http_post_tcp(const http_endpoint_t *endpoint, const char *host, const char *payload, char *date_hdr_out, size_t date_hdr_size, bool *got_reply)
 {
     char log_msg[128];
@@ -1899,9 +2012,7 @@ static bool __attribute__((noinline)) http_post_tcp(const http_endpoint_t *endpo
 
     if (!net_is_open) {
         /* Only accepted while the network is closed */
-        clear_rx();
-        send_raw("AT+CIPMODE=0\r\n");
-        wait_response("OK", 1000, NULL, 0);
+        ask("AT+CIPMODE=0\r\n", "OK", 1000);
 
         clear_rx();
         send_raw("AT+NETOPEN\r\n");
@@ -1957,9 +2068,7 @@ static bool __attribute__((noinline)) http_post_tcp(const http_endpoint_t *endpo
             /* No answer at all: socket 0 is still opening and AT+CIPCLOSE doesn't stop that, so the
              * next try got "+CIPOPEN: 0,4 ERROR" at once (BIHAR 07:00, 2026-11-09). Closing the
              * network clears it; the next try opens it again. */
-            clear_rx();
-            send_raw("AT+NETCLOSE\r\n");
-            wait_response("+NETCLOSE", 3000, NULL, 0);
+            ask("AT+NETCLOSE\r\n", "+NETCLOSE", 3000);
         }
         return false;
     }
@@ -1987,20 +2096,31 @@ static bool __attribute__((noinline)) http_post_tcp(const http_endpoint_t *endpo
     );
 
     /* Step 6: Send Data */
-    char send_cmd[32];
-    snprintf(send_cmd, sizeof(send_cmd), "AT+CIPSEND=0,%d\r\n", req_len);
-    clear_rx();
-    send_raw(send_cmd);
-    if (!wait_response(">", 5000, NULL, 0)) {
-        storage_log_debug("TCP", "CIPSEND failed: No '>' prompt!");
-        close_socket_quiet(0);
+    const bool checked = s_net_mode != NET_4G && !s_echo_useless && req_len < (int)sizeof(s_http_req);
+    int given = checked ? send_checked(s_http_req, (uint16_t)req_len) : CHECKED_ORDINARY;
+    if (given == CHECKED_FAILED) {
+        close_socket_quiet(1000);
+        echo_off();
         return false;
     }
+    if (given == CHECKED_ORDINARY) {
+        char send_cmd[32];
+        if (checked) {
+            echo_off();     /* Or the request itself is read back as part of the server's answer */
+        }
+        snprintf(send_cmd, sizeof(send_cmd), "AT+CIPSEND=0,%d\r\n", req_len);
+        if (!ask(send_cmd, ">", 5000)) {
+            storage_log_debug("TCP", "CIPSEND failed: No '>' prompt!");
+            close_socket_quiet(0);
+            return false;
+        }
+        s_echo_useless = true;      /* This way works and the other did not: no more tries until the power goes off */
 
-    storage_log_debug("TCP", "Streaming HTTP payload...");
-    clear_rx();
-    s_post_unanswered = true;
-    send_raw(s_http_req);
+        storage_log_debug("TCP", "Streaming HTTP payload...");
+        clear_rx();
+        s_post_unanswered = true;
+        send_raw(s_http_req);
+    }
 
     /* Step 7: Wait for Server Response */
     bool success = false;
@@ -2071,6 +2191,9 @@ static bool __attribute__((noinline)) http_post_tcp(const http_endpoint_t *endpo
 
     /* Step 8: Close TCP socket */
     close_socket_quiet(1000);
+    if (checked) {
+        echo_off();
+    }
 
     return success;
 }
@@ -2095,17 +2218,16 @@ static bool __attribute__((noinline)) http_post_modem_stack(const http_endpoint_
     char log_msg[96];
     bool success = false;
 
+    if (s_wire_damaged) {
+        return false;       /* This way has no check */
+    }
     storage_log_debug("HTTP", "TCP post unconfirmed, trying modem HTTP commands");
 
     /* A session left open makes HTTPINIT fail */
-    clear_rx();
-    send_raw("AT+HTTPTERM\r\n");
-    wait_response("OK", 1000, NULL, 0);
+    ask("AT+HTTPTERM\r\n", "OK", 1000);
     radio_quiet();      /* The other ways were tried just before; nothing transmits from here to HTTPACTION */
 
-    clear_rx();
-    send_raw("AT+HTTPINIT\r\n");
-    if (!wait_response("OK", 5000, NULL, 0)) {
+    if (!ask("AT+HTTPINIT\r\n", "OK", 5000)) {
         storage_log_debug("HTTP", "AT+HTTPINIT failed");
         return false;
     }
@@ -2115,30 +2237,20 @@ static bool __attribute__((noinline)) http_post_modem_stack(const http_endpoint_
     } else {
         snprintf(s_http_req, sizeof(s_http_req), "AT+HTTPPARA=\"URL\",\"http://%s:%d%s\"\r\n", endpoint->domain, endpoint->port, endpoint->path);
     }
-    clear_rx();
-    send_raw(s_http_req);
-    wait_response("OK", 1000, NULL, 0);
+    ask(s_http_req, "OK", 1000);
 
     snprintf(s_http_req, sizeof(s_http_req), "AT+HTTPPARA=\"CONTENT\",\"%s\"\r\n", content_type);
-    clear_rx();
-    send_raw(s_http_req);
-    wait_response("OK", 1000, NULL, 0);
+    ask(s_http_req, "OK", 1000);
 
-    clear_rx();
-    send_raw("AT+HTTPPARA=\"ACCEPT\",\"*/*\"\r\n");
-    wait_response("OK", 1000, NULL, 0);
+    ask("AT+HTTPPARA=\"ACCEPT\",\"*/*\"\r\n", "OK", 1000);
 
     snprintf(s_http_req, sizeof(s_http_req), "AT+HTTPDATA=%d,5000\r\n", (int)strlen(payload));
-    clear_rx();
-    send_raw(s_http_req);
-    if (!wait_response("DOWNLOAD", 5000, NULL, 0)) {
+    if (!ask(s_http_req, "DOWNLOAD", 5000)) {
         storage_log_debug("HTTP", "AT+HTTPDATA: no DOWNLOAD prompt");
         goto done;
     }
 
-    clear_rx();
-    send_raw(payload);
-    if (!wait_response("OK", 6000, NULL, 0)) {
+    if (!ask(payload, "OK", 6000)) {
         storage_log_debug("HTTP", "AT+HTTPDATA: payload not confirmed");
         goto done;
     }
@@ -2201,9 +2313,7 @@ static bool __attribute__((noinline)) http_post_modem_stack(const http_endpoint_
     }
 
 done:
-    clear_rx();
-    send_raw("AT+HTTPTERM\r\n");
-    wait_response("OK", 2000, NULL, 0);
+    ask("AT+HTTPTERM\r\n", "OK", 2000);
     return success;
 }
 
@@ -2250,6 +2360,9 @@ bool sim7600_http_post_once(const http_endpoint_t *endpoint, const char *payload
     s_post_unanswered = false;
     s_post_rejected = false;
     s_post_answered = false;
+    if (route == 0) {
+        s_wire_damaged = false;
+    }
     bool ok = post_by_route(endpoint, payload, route, NULL, 0, &got_reply);
     s_post_answered = s_post_answered || got_reply;
     return ok;
@@ -2487,21 +2600,15 @@ bool sim7600_http_post(const http_endpoint_t *endpoint, const char *payload, cha
  * nothing. Every result is in the log under [DIAG]. */
 static void diag_query(const char *cmd)
 {
-    clear_rx();
-    send_raw(cmd);
-    wait_response("OK", 2000, NULL, 0);
+    ask(cmd, "OK", 2000);
 }
 
 /* A socket can linger after its reply: restart the network so each check starts clean */
 static void diag_restart_network(void)
 {
-    clear_rx();
-    send_raw("AT+NETCLOSE\r\n");
-    wait_response("+NETCLOSE", 5000, NULL, 0);
+    ask("AT+NETCLOSE\r\n", "+NETCLOSE", 5000);
     delay_ms(500);
-    clear_rx();
-    send_raw("AT+NETOPEN\r\n");
-    wait_response("+NETOPEN: 0", 10000, NULL, 0);
+    ask("AT+NETOPEN\r\n", "+NETOPEN: 0", 10000);
 }
 
 static void __attribute__((noinline)) diag_get(const char *host, int port, const char *path)
@@ -2514,9 +2621,7 @@ static void __attribute__((noinline)) diag_get(const char *host, int port, const
     close_socket_quiet(1000);
 
     snprintf(line, sizeof(line), "AT+CIPOPEN=0,\"TCP\",\"%s\",%d\r\n", host, port);
-    clear_rx();
-    send_raw(line);
-    if (wait_response("+CIPOPEN: 0,0", 20000, NULL, 0)) {
+    if (ask(line, "+CIPOPEN: 0,0", 20000)) {
         snprintf(line, sizeof(line), "AT+CIPSEND=0,%d\r\n", len);
         clear_rx();
         send_raw(line);
@@ -2558,18 +2663,12 @@ static bool __attribute__((noinline)) diag_post_rxget(const http_endpoint_t *end
         (endpoint->format == FORMAT_JSON) ? "application/json" : "application/x-www-form-urlencoded",
         (int)strlen(payload), payload);
 
-    clear_rx();
-    send_raw("AT+NETCLOSE\r\n");
-    wait_response("+NETCLOSE", 3000, NULL, 0);
+    ask("AT+NETCLOSE\r\n", "+NETCLOSE", 3000);
     diag_query("AT+CIPRXGET=1\r\n");
-    clear_rx();
-    send_raw("AT+NETOPEN\r\n");
-    wait_response("+NETOPEN: 0", 10000, NULL, 0);
+    ask("AT+NETOPEN\r\n", "+NETOPEN: 0", 10000);
 
     snprintf(line, sizeof(line), "AT+CIPOPEN=0,\"TCP\",\"%s\",%d\r\n", endpoint->ip, endpoint->port);
-    clear_rx();
-    send_raw(line);
-    if (wait_response("+CIPOPEN: 0,0", 20000, NULL, 0)) {
+    if (ask(line, "+CIPOPEN: 0,0", 20000)) {
         snprintf(line, sizeof(line), "AT+CIPSEND=0,%d\r\n", len);
         clear_rx();
         send_raw(line);
@@ -2599,9 +2698,7 @@ static bool __attribute__((noinline)) diag_post_rxget(const http_endpoint_t *end
     }
     clear_rx();
     close_socket_quiet(1000);
-    clear_rx();
-    send_raw("AT+NETCLOSE\r\n");
-    wait_response("+NETCLOSE", 3000, NULL, 0);
+    ask("AT+NETCLOSE\r\n", "+NETCLOSE", 3000);
     diag_query("AT+CIPRXGET=0\r\n");
 
     snprintf(line, sizeof(line), "POST with AT+CIPRXGET=1 -> %s%s", result, sent ? ", DELIVERED" : "");
@@ -2623,15 +2720,11 @@ bool sim7600_net_diagnostics(const http_endpoint_t *endpoint, const char *payloa
     diag_query("AT+CIPRXGET?\r\n");
 
     /* 2. Is the data connection up, and can it reach the server at all? */
-    clear_rx();
-    send_raw("AT+NETOPEN\r\n");
-    wait_response("+NETOPEN: 0", 10000, NULL, 0);
+    ask("AT+NETOPEN\r\n", "+NETOPEN: 0", 10000);
 
     char ping[64];
     snprintf(ping, sizeof(ping), "AT+CPING=\"%s\",1,3,64,1000,10000,255\r\n", endpoint->ip);
-    clear_rx();
-    send_raw(ping);
-    wait_response("+CPING: 3", 20000, NULL, 0);
+    ask(ping, "+CPING: 3", 20000);
 
     /* 3. A reply from this server to a GET says the POST is what gets dropped. A reply from other
      *    sites, but not this one, points at the route to this server. The gprs_v2 flow known to
@@ -2648,9 +2741,7 @@ bool sim7600_net_diagnostics(const http_endpoint_t *endpoint, const char *payloa
     if (diag_post_rxget(endpoint, payload)) {
         return true;
     }
-    clear_rx();
-    send_raw("AT+NETOPEN\r\n");
-    wait_response("+NETOPEN: 0", 10000, NULL, 0);
+    ask("AT+NETOPEN\r\n", "+NETOPEN: 0", 10000);
 
     /* 5. TWS6 never sends AT&D0, and this close code can mean DTR went off */
     bool got_reply = false;
@@ -2819,9 +2910,7 @@ static void __attribute__((noinline)) correct_clock_from_gps(const char *reply)
 
 static void gps_turn_off(void)
 {
-    clear_rx();
-    send_raw("AT+CGPS=0\r\n");
-    wait_response("+CGPS: 0", 3000, NULL, 0);
+    ask("AT+CGPS=0\r\n", "+CGPS: 0", 3000);
     clear_rx();
     send_raw("AT+CVAUXS=0\r\n"); /* Antenna supply off */
     wait_response("OK", 1000, NULL, 0);
@@ -2837,28 +2926,18 @@ gps_result_t sim7600_gps_update(const char *today)
     report_progress("GPS STARTING... ");
 
     /* Older firmware set CGPSAUTO=1, which starts GPS at every modem power-up */
-    clear_rx();
-    send_raw("AT+CGPSAUTO=0\r\n");
-    wait_response("OK", 1000, NULL, 0);
+    ask("AT+CGPSAUTO=0\r\n", "OK", 1000);
     /* Supply for an active antenna, as in the TWS firmware */
-    clear_rx();
-    send_raw("AT+CVAUXV=3050\r\n");
-    wait_response("OK", 1000, NULL, 0);
-    clear_rx();
-    send_raw("AT+CVAUXS=1\r\n");
-    wait_response("OK", 1000, NULL, 0);
+    ask("AT+CVAUXV=3050\r\n", "OK", 1000);
+    ask("AT+CVAUXS=1\r\n", "OK", 1000);
 
     cap[0] = '\0';
     clear_rx();
     send_raw("AT+CGPS?\r\n");
     wait_response("OK", 2000, cap, sizeof(cap));
     if (!strstr(cap, "+CGPS: 1")) {
-        clear_rx();
-        send_raw("AT+CGPS=1\r\n");
-        if (!wait_response("OK", 3000, NULL, 0)) {
-            clear_rx();
-            send_raw("AT+CGPS=1,1\r\n");
-            if (!wait_response("OK", 3000, NULL, 0)) {
+        if (!ask("AT+CGPS=1\r\n", "OK", 3000)) {
+            if (!ask("AT+CGPS=1,1\r\n", "OK", 3000)) {
                 storage_log_debug("GPS", "Modem refused AT+CGPS");
                 gps_turn_off();
                 return GPS_NOT_AVAILABLE;
@@ -2980,9 +3059,7 @@ static bool __attribute__((noinline)) send_sms_to_number(const char *number, con
     char cap[128] = "";
     s_sms_handed_over = false;
 
-    clear_rx();
-    send_raw("ATE0\r\n");
-    wait_response("OK", 500, NULL, 0);
+    ask("ATE0\r\n", "OK", 500);
 
     /* 1. Set text mode */
     clear_rx();
@@ -3112,20 +3189,14 @@ static bool __attribute__((noinline)) send_sms_to_number(const char *number, con
 static bool __attribute__((noinline)) sms_modem_answers(void)
 {
     const char esc[] = {0x1B, '\0'};
-    clear_rx();
-    send_raw(esc);
-    wait_response("OK", 3000, NULL, 0);
+    ask(esc, "OK", 3000);
     delay_ms(500);
-    clear_rx();
-    send_raw("AT\r\n");
-    return wait_response("OK", 3000, NULL, 0);
+    return ask("AT\r\n", "OK", 3000);
 }
 
 static void sms_log_query(const char *cmd)
 {
-    clear_rx();
-    send_raw(cmd);
-    wait_response("OK", 2000, NULL, 0);
+    ask(cmd, "OK", 2000);
 }
 
 /* v6.9.63: the last send was handed to the network but never confirmed (it may well have arrived) */
@@ -3458,9 +3529,7 @@ bool sim7600_prepare_sms_listen(bool rejoin)
     }
 #endif
     storage_log_debug("SMS", "Listening: leave and rejoin network");
-    clear_rx();
-    send_raw("AT+COPS=2\r\n");
-    wait_response("OK", 10000, NULL, 0);
+    ask("AT+COPS=2\r\n", "OK", 10000);
     delay_ms(1000);
     /* Checked and tried again: a modem left in COPS=2 has no network at all until power-off, which
      * with the LCD on can be a long time (review, v6.9.50) */
@@ -3469,9 +3538,7 @@ bool sim7600_prepare_sms_listen(bool rejoin)
         if (t) {
             delay_ms(2000);
         }
-        clear_rx();
-        send_raw("AT+COPS=0\r\n");
-        auto_ok = wait_response("OK", 20000, NULL, 0);
+        auto_ok = ask("AT+COPS=0\r\n", "OK", 20000);
     }
     if (!auto_ok) {
         storage_log_debug("ERROR", "COPS=0 refused twice");
@@ -4076,9 +4143,7 @@ int sim7600_check_incoming_sms(const telemetry_data_t *telemetry, bool in_slot)
     for (int i = 0; i < n; i++) {
         char del[24];
         snprintf(del, sizeof(del), "AT+CMGD=%d\r\n", s_inbox[i].index);
-        clear_rx();
-        send_raw(del);
-        if (!wait_response("OK", 5000, NULL, 0)) {
+        if (!ask(del, "OK", 5000)) {
             /* 7.07: still on the SIM, so it would run again at the next check: not run until it can be deleted */
             storage_log_debug("ERROR", "SMS not deleted: not run, tried again");
             s_inbox[i].body[0] = '\0';

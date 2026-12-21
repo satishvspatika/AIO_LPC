@@ -86,6 +86,9 @@ cc $F -I$O -I$O/packed -o $O/lpt $R/LPC1768/tests/log_pack_test.c && $O/lpt | ta
 sed -n '/POWER_RULE_BEGIN/,/POWER_RULE_END/p' $R/LPC1768/main.c > $O/power_rule.inc
 cc $F -I$O -I$R/LPC1768 -o $O/plt $R/LPC1768/tests/power_loss_test.c && $O/plt | tail -8
 cc $F -I$R/LPC1768 -o $O/sat $R/LPC1768/tests/slot_again_test.c && $O/sat | tail -1
+# 7.07: a record read back from the modem before it goes out, on a line that damages it
+sed -n '/CHECKED_SEND_BEGIN/,/CHECKED_SEND_END/p' $R/LPC1768/sim7600_driver.c > $O/checked_send.inc
+cc $F -I$O -o $O/cst $R/LPC1768/tests/checked_send_test.c && $O/cst | tail -1
 # CTRL v1.19: the solar charger's line
 sed -n '/^void USART1_IRQHandler/,/^}/p' $R/LPC845/main.c > $O/solar_rx.inc
 cc $F -I$O -o $O/srt $R/LPC845/tests/solar_rx_test.c && $O/srt | tail -1
